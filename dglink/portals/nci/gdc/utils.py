@@ -7,6 +7,7 @@ from .constants import (
     GDC_RELATION,
     GDC_CURIE_PREFIX,
     NCI_GDC_CACHE_DIR,
+    GDC_MANIFEST_PATH,
 )
 from dglink import NodeSet, EdgeSet, write_graph
 from dglink.core.constants import REPORT_PATH
@@ -24,7 +25,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-MANIFEST_PATH = NCI_GDC_CACHE_DIR.joinpath("case_to_files.tsv")
+MANIFEST_PATH = GDC_MANIFEST_PATH
 
 
 def connect_cases_to_files(

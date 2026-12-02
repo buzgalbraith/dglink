@@ -7,6 +7,8 @@ NCI_GC_CACHE_DIR = os.path.join(
     ".data",
     "nci_general_commons",
 )
+# Study -> file manifest (file names and formats; no assay metadata)
+GC_MANIFEST_PATH = os.path.join(NCI_GC_CACHE_DIR, "study_to_files.tsv")
 # API endpoints
 NCI_GQL_ENDPOINT = "https://general.datacommons.cancer.gov/v1/graphql/"
 NCI_GEN3_ENDPOINT = "https://nci-crdc.datacommons.io"
@@ -88,6 +90,8 @@ EDGE_ATTRIBUTES = [
     "raw_texts:string[]",
     "columns:string[]",
     "file_id:string[]",
+    # Reported / targeted / genome_wide, see dglink.core.omics_scope_classifiers
+    "omics_scope:string[]",
 ]
 
 # --- Biolink mapping ------------------------------------------------------

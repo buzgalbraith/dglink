@@ -1,1 +1,2 @@
 from .nci_general_commons_client import NciGeneralCommonsClient
+from .nci_general_commons_omics_scope_classifier import NciGeneralCommonsOmicsScopeClassifier

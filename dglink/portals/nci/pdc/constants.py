@@ -2,6 +2,8 @@ from pystow import module
 
 # Module store info
 NCI_PDC_CACHE_DIR = module("nci_proteomic_data_commons").base
+# Study -> file manifest (with file assay metadata)
+PDC_MANIFEST_PATH = NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv")
 
 # API endpoints
 PDC_GQL_ENDPOINT = "https://pdc.cancer.gov/graphql"
@@ -51,6 +53,8 @@ EDGE_ATTRIBUTES = [
     "raw_texts:string[]",
     "columns:string[]",
     "file_id:string[]",
+    # Reported / targeted / genome_wide, see dglink.core.omics_scope_classifiers
+    "omics_scope:string[]",
 ]
 
 # --- Biolink mapping ------------------------------------------------------

@@ -5,6 +5,8 @@ Constants specific to the NCI Genomic Data Commons portal.
 from pystow import module
 
 NCI_GDC_CACHE_DIR = module("nci_genomic_data_commons").base
+# Case -> file manifest (with file assay metadata) written by the metadata pass
+GDC_MANIFEST_PATH = NCI_GDC_CACHE_DIR.joinpath("case_to_files.tsv")
 
 DATA_ENDPNT = "https://api.gdc.cancer.gov/data"
 CASES_ENDPNT = "https://api.gdc.cancer.gov/cases/"
@@ -68,6 +70,8 @@ EDGE_ATTRIBUTES = [
     "raw_texts:string[]",
     "columns:string[]",
     "file_id:string[]",
+    # Reported / targeted / genome_wide, see dglink.core.omics_scope_classifiers
+    "omics_scope:string[]",
     # Predicted similar project fields
     "jacquard_score",
     "score_cutoff",

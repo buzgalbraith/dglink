@@ -16,6 +16,12 @@ from .nodes import NodeSet
 from .edges import EdgeSet
 from .column_selectors import HeuristicSelector, LLMSelector, HierarchicalSelector
 from .tabular_dataset import TabularDataset
+from .omics_scope_classifiers import (
+    GENE_ENTITY_TYPES,
+    OMICS_SCOPE_EDGE_ATTRIBUTE,
+    OmicsScopeClassifier,
+    ScopeDecision,
+)
 from .timing import TIMER
 
 from frictionless import Schema, Resource, formats, Package
@@ -238,6 +244,11 @@ def extract_df_graph(
     Tracks provenance by storing raw text, column names, and file IDs in edge
     attributes. Edge types are dynamically created based on entity type
     (e.g., "has_protein"), unless the table uses Biolink entity types.
+
+    If an omics scope classifier has labelled the table
+    (``table.entity_omics_scope``), gene edges also get the column's scope in
+    ``omics_scope:string[]`` (kept only if the edge set declares that
+    attribute).
     """
     pascalify = lambda x: "".join(
         w.capitalize() for w in x.removeprefix("biolink:").split("_")
@@ -246,6 +257,7 @@ def extract_df_graph(
         f"has_{x}" if not table.biolink_entity_types else GROUP_ENTITY_BIOLINK_PREDICATE
     )
     source = set(["tabular_data", "experimental_data"])
+    entity_omics_scope = getattr(table, "entity_omics_scope", None) or {}
     for _, row in table.table.iterrows():
         for col in table.entity_columns:
             entity = row[f"{col}_entity"]
@@ -271,17 +283,20 @@ def extract_df_graph(
                 # provenance, so it lives on the group -> entity edge rather than the entity
                 # node. Edges are single-portal, so after merging portals the file -> portal
                 # mapping stays unambiguous (a shared node would conflate them).
-                edge_set.update_edges(
-                    {
-                        ":START_ID": group_identifier,
-                        ":END_ID": entity,
-                        ":TYPE": generate_edge_type(entity_type),
-                        "source:string[]": source,
-                        "raw_texts:string[]": raw_text,
-                        "columns:string[]": column_name,
-                        "file_id:string[]": file_id,
-                    }
-                )
+                edge = {
+                    ":START_ID": group_identifier,
+                    ":END_ID": entity,
+                    ":TYPE": generate_edge_type(entity_type),
+                    "source:string[]": source,
+                    "raw_texts:string[]": raw_text,
+                    "columns:string[]": column_name,
+                    "file_id:string[]": file_id,
+                }
+                omics_scope = entity_omics_scope.get(col)
+                if (omics_scope is not None
+                        and entity_type in GENE_ENTITY_TYPES):
+                    edge[OMICS_SCOPE_EDGE_ATTRIBUTE] = omics_scope.value
+                edge_set.update_edges(edge)
     return node_set, edge_set
 
 
@@ -409,6 +424,35 @@ def quality_check_groundings(qc_method: str, table: TabularDataset, **kwargs) ->
     selector.execute(table, verbose=True)
 
 
+def classify_column_omics_scopes(
+        table: TabularDataset, file_id: str,
+        omics_scope_classifier: OmicsScopeClassifier
+) -> dict[str, ScopeDecision]:
+    """Label the selected gene columns of a table with their omics scope.
+
+    The classifier builds the columns' contexts (a portal classifier adds the
+    portal and the file's assay metadata from its manifest), then sets
+    ``table.entity_omics_scope``, which ``extract_df_graph`` writes onto gene
+    edges.
+
+    Parameters
+    ----------
+    table :
+        The grounded table, after column selection.
+    file_id :
+        The id of the file the table came from.
+    omics_scope_classifier :
+        The omics scope classifier, typically the portal's.
+
+    Returns
+    -------
+    :
+        Column -> ScopeDecision for the gene columns.
+    """
+    contexts = omics_scope_classifier.contexts(table, file_id)
+    return omics_scope_classifier.execute(table, contexts)
+
+
 def get_tabular_data(
     group_identifiers: list,
     node_set: NodeSet,
@@ -416,6 +460,7 @@ def get_tabular_data(
     tabular_iterator: Iterator,
     write_reports: bool = True,
     quality_check_method: str|None = "heuristic",
+    omics_scope_classifier: OmicsScopeClassifier | None = None,
     **kwargs,
 ) -> list[pandas.DataFrame]:
     """Process tabular files from multiple groups and build a knowledge graph.
@@ -424,6 +469,40 @@ def get_tabular_data(
     Excel) that `tabular_iterator` yields for each group, extracts biomedical
     entities through text grounding with Gilda, and constructs a knowledge
     graph. Supports multi-sheet Excel files and various CSV/TSV dialects.
+
+    Omics scope labelling (optional): with an `omics_scope_classifier`, each
+    selected gene column is labelled reported / targeted / genome-wide after
+    column selection, and the label is written to gene edges as
+    ``omics_scope:string[]``. Pass the portal's classifier (e.g.
+    ``NciProteomicCommonsOmicsScopeClassifier``, or
+    ``make_omics_scope_classifier(kind, portals=[...])``) so its assay rules
+    and file metadata apply. Nothing is dropped; without a classifier,
+    behaviour is unchanged.
+
+    Parameters
+    ----------
+    group_identifiers :
+        The groups (e.g. studies or cases) to process.
+    node_set :
+        The node set to add entities to.
+    edge_set :
+        The edge set to add group -> entity edges to.
+    tabular_iterator :
+        Yields (group identifier, file paths, file ids) per group.
+    write_reports :
+        If True, write the file and column reports to ``REPORT_PATH``.
+    quality_check_method :
+        The column selection method (``heuristic``, ``llm_schema_match`` or
+        ``hierarchical_selector``).
+    omics_scope_classifier :
+        The omics scope classifier. If not given, no scopes are labelled.
+    kwargs :
+        Passed to the column selector.
+
+    Returns
+    -------
+    :
+        The file report and the column report.
     """
     logger.info(f"Adding tabular experimental data for {len(group_identifiers)} groups")
     files_read = []
@@ -460,6 +539,13 @@ def get_tabular_data(
                         qc_method=quality_check_method, table=tabular_dataset, **kwargs
                     )
                     t2 = time.perf_counter()
+                    omics_scope_decisions = (
+                        classify_column_omics_scopes(
+                            tabular_dataset, file_id, omics_scope_classifier)
+                        if omics_scope_classifier is not None
+                        else {}
+                    )
+                    t_scope = time.perf_counter()
                     node_set, edge_set = extract_df_graph(
                         tabular_dataset,
                         group_identifier,
@@ -470,20 +556,29 @@ def get_tabular_data(
                     t3 = time.perf_counter()
                     TIMER.record("tabular.grounding", t1 - t0)
                     TIMER.record("tabular.column_selection", t2 - t1)
-                    TIMER.record("tabular.extract", t3 - t2)
+                    if omics_scope_classifier is not None:
+                        TIMER.record("tabular.omics_scope", t_scope - t2)
+                    TIMER.record("tabular.extract", t3 - t_scope)
                     read_state["grounding_seconds"] = round(t1 - t0, 4)
                     read_state["column_selection_seconds"] = round(t2 - t1, 4)
-                    read_state["extract_seconds"] = round(t3 - t2, 4)
+                    read_state["extract_seconds"] = round(t3 - t_scope, 4)
                     for col in tabular_dataset.entity_columns:
-                        cols_read.append(
-                            {
-                                "group_identifier": group_identifier,
-                                "file_id": file_id,
-                                "file_path": fp,
-                                "sheet": read_state["sheet"],
-                                "col": col,
-                            }
-                        )
+                        col_row = {
+                            "group_identifier": group_identifier,
+                            "file_id": file_id,
+                            "file_path": fp,
+                            "sheet": read_state["sheet"],
+                            "col": col,
+                        }
+                        if omics_scope_classifier is not None:
+                            d = omics_scope_decisions.get(col)
+                            col_row["omics_scope"] = (d.scope.value if d
+                                                      else None)
+                            col_row["omics_scope_method"] = (d.method if d
+                                                             else None)
+                            col_row["omics_scope_reason"] = (d.reason if d
+                                                             else None)
+                        cols_read.append(col_row)
         # Checkpoint the graph after each group (timed separately: it's I/O, not processing)
         with TIMER.stage("tabular.checkpoint_write"):
             write_graph(node_set=node_set, edge_set=edge_set)

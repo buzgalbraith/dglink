@@ -3,7 +3,7 @@ Client for querying and downloading data from the NCI General Commons (GC).
 """
 
 from dglink.core.api_clients import Gen3Client, GqlClient
-from .constants import NCI_GQL_ENDPOINT, NCI_GEN3_ENDPOINT, NCI_GC_CACHE_DIR
+from .constants import NCI_GQL_ENDPOINT, NCI_GEN3_ENDPOINT, GC_MANIFEST_PATH
 import polars as pl
 import os
 from dglink.core.optional_deps import import_optional
@@ -72,9 +72,9 @@ class NciGeneralCommonsClient:
         Notes
         -----
         Stores results in
-        `os.path.join(NCI_GC_CACHE_DIR, 'study_to_files.tsv')`.
+        `GC_MANIFEST_PATH`.
         """
-        files_df_path = os.path.join(NCI_GC_CACHE_DIR, "study_to_files.tsv")
+        files_df_path = GC_MANIFEST_PATH
         if os.path.exists(files_df_path):
             study_files_df = pl.read_csv(files_df_path, separator="\t").cast(
                 {"phs_accession": pl.String}
@@ -127,7 +127,7 @@ class NciGeneralCommonsClient:
 
         Updates `study_to_files.tsv` with the paths of the downloaded files.
         """
-        files_df_path = os.path.join(NCI_GC_CACHE_DIR, "study_to_files.tsv")
+        files_df_path = GC_MANIFEST_PATH
         study_files_df = pl.read_csv(files_df_path, separator="\t").cast(
             {"phs_accession": pl.String}
         )
@@ -145,7 +145,7 @@ class NciGeneralCommonsClient:
         return download_resp
 
     def _update_study_file_paths(self, download_resp, save_dir):
-        files_df_path = os.path.join(NCI_GC_CACHE_DIR, "study_to_files.tsv")
+        files_df_path = GC_MANIFEST_PATH
         study_files_df = pl.read_csv(files_df_path, separator="\t").cast(
             {"phs_accession": pl.String}
         )
