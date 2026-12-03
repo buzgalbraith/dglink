@@ -10,6 +10,10 @@ recognition and INDRA for ontology typing.
 from .constants import (
     REPORT_PATH,
     GROUP_ENTITY_BIOLINK_PREDICATE,
+    TFIDF_EDGE_ATTRIBUTE,
+    TFIDF_SCOPED_EDGE_ATTRIBUTE,
+    IDF_NODE_ATTRIBUTE,
+    IDF_SCOPED_NODE_ATTRIBUTE,
 )
 from .utils import write_graph
 from .nodes import NodeSet
@@ -26,9 +30,11 @@ from .timing import TIMER
 
 from frictionless import Schema, Resource, formats, Package
 import pandas
+from numpy import log2
 
 
 from pathlib import Path
+from collections import defaultdict
 import logging
 import tqdm
 from typing import Iterator
@@ -453,6 +459,84 @@ def classify_column_omics_scopes(
     return omics_scope_classifier.execute(table, contexts)
 
 
+# Cap on the files counted per edge, matching the cap on string[] items when writing
+TFIDF_MAX_FILES = 20
+
+
+def add_edges_tf_idf(
+    node_set: NodeSet, edge_set: EdgeSet, scoped: bool = False
+) -> tuple[NodeSet, EdgeSet]:
+    """Score experimental group -> entity edges by TF-IDF and their entities by IDF.
+
+    Each group is a document and each entity a term. An edge's term count is
+    the number of files the entity was found in (at most ``TFIDF_MAX_FILES``),
+    TF divides it by the group's total, and IDF is log2 of the number of groups
+    over the number of groups linked to the entity. Experimental edges are
+    ``biolink:related_to`` edges from tabular data.
+
+    Parameters
+    ----------
+    node_set :
+        Nodes; entity nodes get ``IDF_NODE_ATTRIBUTE`` (or the scoped one).
+    edge_set :
+        Edges; experimental edges get ``TFIDF_EDGE_ATTRIBUTE`` (or the scoped one).
+    scoped :
+        If True, only count the scoped subset: reported gene edges and
+        unscoped (non-gene) edges, dropping targeted / genome-wide-only ones.
+
+    Returns
+    -------
+    :
+        The updated node and edge sets. Previous scores are cleared first.
+    """
+
+    def is_experimental(edge) -> bool:
+        return ("tabular_data" in edge.get("source:string[]")
+                and edge.get(":TYPE") == GROUP_ENTITY_BIOLINK_PREDICATE)
+
+    def is_out_of_scope(edge) -> bool:
+        scopes = {s for s in edge.get(OMICS_SCOPE_EDGE_ATTRIBUTE) if s not in ("", None)}
+        return bool(scopes) and "reported" not in scopes
+
+    def is_skipped(edge) -> bool:
+        return not is_experimental(edge) or (scoped and is_out_of_scope(edge))
+
+    def file_count(edge) -> int:
+        files = [f for f in edge.get("file_id:string[]") if f not in ("", None)]
+        return min(len(files), TFIDF_MAX_FILES)
+
+    edge_attr = TFIDF_SCOPED_EDGE_ATTRIBUTE if scoped else TFIDF_EDGE_ATTRIBUTE
+    node_attr = IDF_SCOPED_NODE_ATTRIBUTE if scoped else IDF_NODE_ATTRIBUTE
+
+    # Document length per group and document frequency per entity
+    doc_len, doc_freq = defaultdict(int), defaultdict(int)
+    for edge in edge_set.edges.values():
+        if is_skipped(edge):
+            continue
+        doc_len[edge[":START_ID"]] += file_count(edge)
+        doc_freq[edge[":END_ID"]] += 1
+
+    # Clear previous scores, including on edges no longer counted
+    for edge in edge_set.edges.values():
+        edge[edge_attr] = ""
+    for node in node_set.nodes.values():
+        node[node_attr] = ""
+
+    n_docs = len(doc_len)
+    for edge in edge_set.edges.values():
+        if is_skipped(edge):
+            continue
+        tail = edge[":END_ID"]
+        idf = float(log2(n_docs / doc_freq[tail]))
+        node = node_set.nodes.get(tail)
+        if node is not None:
+            node[node_attr] = idf
+        if doc_len[edge[":START_ID"]]:
+            edge[edge_attr] = file_count(edge) / doc_len[edge[":START_ID"]] * idf
+
+    return node_set, edge_set
+
+
 def get_tabular_data(
     group_identifiers: list,
     node_set: NodeSet,
@@ -579,9 +663,16 @@ def get_tabular_data(
                             col_row["omics_scope_reason"] = (d.reason if d
                                                              else None)
                         cols_read.append(col_row)
+
         # Checkpoint the graph after each group (timed separately: it's I/O, not processing)
         with TIMER.stage("tabular.checkpoint_write"):
             write_graph(node_set=node_set, edge_set=edge_set)
+
+    # Score experimental edges by TF-IDF (and over the scoped subset if classified)
+    node_set, edge_set = add_edges_tf_idf(node_set=node_set, edge_set=edge_set)
+    if omics_scope_classifier is not None:
+        node_set, edge_set = add_edges_tf_idf(node_set=node_set, edge_set=edge_set, scoped=True)
+
     files_df = pandas.DataFrame(data=files_read)
     cols_df = pandas.DataFrame(data=cols_read)
     if write_reports:
