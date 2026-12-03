@@ -1,4 +1,5 @@
 from pystow import module
+from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, TABULAR_EDGE_ATTRIBUTES
 
 # Module store info
 NHLBI_BDC_CACHE_DIR = module("nhlbi_bio_data_catalyst").base
@@ -11,13 +12,7 @@ BDC_GEN3_ENDPOINT = "https://gen3.biodatacatalyst.nhlbi.nih.gov"
 BDC_TABULAR_FILE_TYPES = ["csv", "xls", "xlsx", "ods", "txt", "tsv"]
 
 NODE_ATTRIBUTES = [
-    # Core fields
-    "curie:ID",
-    ":LABEL",
-    "raw_label",  # BDC-native type kept alongside the Biolink category
-    "name",
-    "iri",
-    "source:string[]",
+    *CORE_NODE_ATTRIBUTES,
     # Program / project fields
     "dbgap_accession_number",
     "code",
@@ -51,16 +46,8 @@ NODE_ATTRIBUTES = [
     "date",
 ]
 EDGE_ATTRIBUTES = [
-    # Core fields
-    ":START_ID",
-    ":END_ID",
-    ":TYPE",
-    "raw_type", 
-    "source:string[]",
-    # Tabular provenance — which file / column / raw text an extracted entity was found in
-    "raw_texts:string[]",
-    "columns:string[]",
-    "file_id:string[]",
+    *CORE_EDGE_ATTRIBUTES,
+    *TABULAR_EDGE_ATTRIBUTES,
 ]
 
 

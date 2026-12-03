@@ -1,6 +1,7 @@
 import os
 
 from dglink.core.optional_deps import import_optional
+from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, SIMILAR_PROJECT_EDGE_ATTRIBUTES, TABULAR_EDGE_ATTRIBUTES
 
 synapseclient = import_optional("synapseclient", "synapse")
 
@@ -183,14 +184,7 @@ NF_TOOL_STUDY_FIELDS = ["modelSystemName", "specimenID", "individualID"]
 
 # --- node and edge attributes ----------------------------------------------------
 NODE_ATTRIBUTES = [
-    # Core fields - all nodes should have these, the other fields are optional
-    "curie:ID",
-    ":LABEL",
-    "raw_label",  # NF Data Portal native type (e.g. "initiative") kept alongside the Biolink category
-    "name",
-    "iri",
-    "grounded:boolean",
-    "source:string[]",
+    *CORE_NODE_ATTRIBUTES,
     # Synapse project fields
     "study_url",
     "summary",  # Study summary from the NF studies table
@@ -201,7 +195,8 @@ NODE_ATTRIBUTES = [
     "grantDOI:string[]",
     "diseaseFocus:string[]",  # Raw portal values; grounded values are also edges
     "manifestation:string[]",
-    # Tabular data fields
+    # Tabular provenance, also kept on NF nodes for the non-tabular sources
+    # (fastq / meta / wiki / dicom); see TABULAR_PROVENANCE_EDGE_ATTRIBUTES
     "raw_texts:string[]",
     "columns:string[]",
     "file_id:string[]",
@@ -241,27 +236,10 @@ NODE_ATTRIBUTES = [
 NODE_ATTRIBUTES = list(dict.fromkeys(NODE_ATTRIBUTES))
 
 EDGE_ATTRIBUTES = [
-    # Core fields - all edges should have these, the other fields are optional
-    ":START_ID",
-    ":END_ID",
-    ":TYPE",
-    "raw_type:string[]",  # NF Data Portal native relation preserved alongside the Biolink predicate
-    "source:string[]",
-    # Tabular provenance — which file / column / raw text a tabular-extracted entity was
-    # found in (extract_df_graph now puts these on the group -> entity edge, not the node;
-    # NF keeps them on nodes too for its non-tabular sources: fastq / meta / wiki / dicom)
-    "raw_texts:string[]",
-    "columns:string[]",
-    "file_id:string[]",
-    # Predicted similar project fields
-    "jacquard_score",
-    "score_cutoff",
-    "intersection_score",
-    "union_score",
-    "shared_edges:string[]",
-    "head_only_edges:string[]",
-    "tail_only_edges:string[]",
-    "edge_weights:string[]",
+    # NF keeps raw_type as a string[] (one edge can carry several native relations)
+    *("raw_type:string[]" if a == "raw_type" else a for a in CORE_EDGE_ATTRIBUTES),
+    *TABULAR_EDGE_ATTRIBUTES,
+    *SIMILAR_PROJECT_EDGE_ATTRIBUTES,
 ]
 
 

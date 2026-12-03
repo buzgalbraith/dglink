@@ -3,6 +3,7 @@ Constants specific to the NCI Genomic Data Commons portal.
 """
 
 from pystow import module
+from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, SIMILAR_PROJECT_EDGE_ATTRIBUTES, TABULAR_EDGE_ATTRIBUTES
 
 NCI_GDC_CACHE_DIR = module("nci_genomic_data_commons").base
 # Case -> file manifest (with file assay metadata) written by the metadata pass
@@ -11,16 +12,8 @@ GDC_MANIFEST_PATH = NCI_GDC_CACHE_DIR.joinpath("case_to_files.tsv")
 DATA_ENDPNT = "https://api.gdc.cancer.gov/data"
 CASES_ENDPNT = "https://api.gdc.cancer.gov/cases/"
 NODE_ATTRIBUTES = [
-    # Core fields - all nodes should have ths other fields are optional
-    "curie:ID",
-    ":LABEL",
-    "raw_label",  # Golds GDC-native fields not conforming to BioLinK (e.g. "aliquot")
-    "name",
-    "iri",
-    "grounded:boolean",  # True if name/curie came from ontology grounding, false if raw text
-    "source:string[]",
-    # NB: tabular provenance (raw_texts / columns / file_id) is NOT a node attribute — it
-    # rides on the group -> entity edge (see EDGE_ATTRIBUTES) to stay per-portal after merge
+    *CORE_NODE_ATTRIBUTES,
+    # NB: tabular provenance is NOT a node attribute, see TABULAR_EDGE_ATTRIBUTES
     "submitter_id:string[]",  # Human-readable GDC submitter barcode(s); an alias, not a node
     # Sample (specimen) fields
     "tumor_descriptor",
@@ -45,12 +38,7 @@ NODE_ATTRIBUTES = [
     # node itself is a grounded concept (name / curie / iri only).
 ]
 EDGE_ATTRIBUTES = [
-    # Core fields - all edges should have ths other fields are optional
-    ":START_ID",
-    ":END_ID",
-    ":TYPE",
-    "raw_type",  # GDC-native relation (e.g. "has_aliquot") preserved alongside the Biolink predicate
-    "source:string[]",
+    *CORE_EDGE_ATTRIBUTES,
     # Diagnosis-event qualifiers carried on the case -> disease edge (per-patient;
     # kept off the shared grounded Disease concept node)
     "diagnosis_id",
@@ -65,22 +53,8 @@ EDGE_ATTRIBUTES = [
     "age_at_diagnosis",
     "progression_or_recurrence",
     "last_known_disease_status",
-    # Tabular provenance — which file / column / raw text an extracted entity was found
-    # in (moved here from the node so it stays per-portal after merge)
-    "raw_texts:string[]",
-    "columns:string[]",
-    "file_id:string[]",
-    # Reported / targeted / genome_wide, see dglink.core.omics_scope_classifiers
-    "omics_scope:string[]",
-    # Predicted similar project fields
-    "jacquard_score",
-    "score_cutoff",
-    "intersection_score",
-    "union_score",
-    "shared_edges:string[]",
-    "head_only_edges:string[]",
-    "tail_only_edges:string[]",
-    "edge_weights:string[]",
+    *TABULAR_EDGE_ATTRIBUTES,
+    *SIMILAR_PROJECT_EDGE_ATTRIBUTES,
 ]
 
 # Fields to take from files for csv
