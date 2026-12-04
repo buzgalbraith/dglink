@@ -13,6 +13,7 @@ from dglink.portals.nci.gdc import (
 )
 from dglink.portals.nci.gdc.utils import get_tabular_iterator, MANIFEST_PATH
 from dglink.core.tabular_data import get_tabular_data
+from dglink.portals.nci.gdc import NciGenomicCommonsOmicsScopeClassifier
 
 import polars as pl
 
@@ -23,6 +24,11 @@ RESOURCE_PATH = "nci_gdc_graph"  # Where the assembled GC graph is written
 
 N_CASES = 150
 SEED = 10082
+
+# Omics scope labelling of gene edges (reported / targeted / genome_wide): the portal's
+# assay rules, then this fallback for files no rule covers: "count" (count cutoff; free,
+# deterministic) or "llm" (LLM -> count cutoff; makes API calls). None disables labelling.
+OMICS_SCOPE_FALLBACK = "count"
 
 # Determines if want to keep biological samples, which creates a large number of nodes
 INCLUDE_BIOSPECIMEN = 0
@@ -57,11 +63,15 @@ if __name__ == "__main__":
         )
     download_tabular_files(case_list=case_ids, verbose=True)
     case_to_files = get_tabular_iterator(case_list=case_ids)
+    omics_scope_classifier = None
+    if OMICS_SCOPE_FALLBACK:
+        omics_scope_classifier = NciGenomicCommonsOmicsScopeClassifier(fallback=OMICS_SCOPE_FALLBACK)
     reports = get_tabular_data(
         group_identifiers=case_ids,
         node_set=node_set,
         edge_set=edge_set,
         tabular_iterator=case_to_files,
         quality_check_method="heuristic",
+        omics_scope_classifier=omics_scope_classifier,
     )
     write_graph(node_set=node_set, edge_set=edge_set, resource_path=RESOURCE_PATH)

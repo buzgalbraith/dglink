@@ -21,6 +21,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 import json
 
+# Edge property holding the omics scopes of a group -> gene edge. A string[]
+# (unioned when one edge is found in several files), so "is this edge reported
+# anywhere?" is `'reported' IN e.omics_scope`. Empty for unscoped edges.
+from dglink.core.constants import OMICS_SCOPE_EDGE_ATTRIBUTE  # noqa: F401  (re-exported)
+
 
 class Scope(str, Enum):
     """Omics scope of a gene column, from most to least specific.
@@ -35,10 +40,6 @@ class Scope(str, Enum):
 
 
 
-# Edge property holding the omics scopes of a group -> gene edge. A string[]
-# (unioned when one edge is found in several files), so "is this edge reported
-# anywhere?" is `'reported' IN e.omics_scope`. Empty for unscoped edges.
-OMICS_SCOPE_EDGE_ATTRIBUTE = "omics_scope:string[]"
 
 # Grounded entity types counted as genes when sizing a column
 GENE_ENTITY_TYPES = frozenset(

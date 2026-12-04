@@ -8,6 +8,9 @@ rebuilds one ScopeContext per (group, file) from the graph's tabular
 group -> gene edges plus portal file metadata, classifies each file, and
 writes the scopes onto the edges.
 
+A graph may hold several portals (e.g. a merged NCI graph): each file is
+classified by its own portal's classifier (``PortalDispatchClassifier``).
+
 Approximations, since an assembled graph keeps no table contents:
   * one context per file (all of a file's gene columns together);
   * headers are the column names on the file's edges and sample values come
@@ -15,20 +18,86 @@ Approximations, since an assembled graph keeps no table contents:
   * ``file_id:string[]`` is truncated to 20 files per edge at write time, so
     an edge seen in more files is labelled from the first 20 only.
 """
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
 
-from .assay_metadata_classifier import FileAssay
-from .factory import find_llm
+from .assay_metadata_classifier import AssayMetadataClassifier, FileAssay
+from .llm_scope_classifier import LLMScopeClassifier
 from .omics_scope_classifier import OmicsScopeClassifier
-from .scope import OMICS_SCOPE_EDGE_ATTRIBUTE, Scope, ScopeContext
+from .scope import OMICS_SCOPE_EDGE_ATTRIBUTE, Scope, ScopeContext, ScopeDecision
 
 GENE_CURIE_RE = r"^(hgnc|uniprot):"
 EDGE_KEY = [":START_ID", ":END_ID", ":TYPE"]
 _TIERS = [s.value for s in Scope]
+
+
+def find_llm(classifier: OmicsScopeClassifier) -> LLMScopeClassifier | None:
+    """Find the LLMScopeClassifier in a classifier's chain of fallbacks.
+
+    Parameters
+    ----------
+    classifier :
+        The classifier to search, itself included.
+
+    Returns
+    -------
+    :
+        The LLM classifier, or None if the chain has none.
+    """
+    seen = 0
+    while classifier is not None and seen < 10:
+        if isinstance(classifier, LLMScopeClassifier):
+            return classifier
+        classifier = getattr(classifier, "fallback", None)
+        seen += 1
+    return None
+
+
+class PortalDispatchClassifier(OmicsScopeClassifier):
+    """Classify each context with its own portal's classifier.
+
+    For graphs that hold several portals: a context goes to the classifier
+    whose ``portal`` matches ``ctx.portal``, so each portal keeps its own
+    rules and manifest. Contexts from a portal without a classifier go to
+    `fallback`.
+    """
+
+    name = "portal_dispatch"
+
+    def __init__(self, classifiers: Iterable[AssayMetadataClassifier],
+                 fallback: OmicsScopeClassifier) -> None:
+        """Initialize the dispatcher.
+
+        Parameters
+        ----------
+        classifiers :
+            One classifier per portal. Pass them the same `fallback` so an
+            LLM fallback shares its call budget and cache across portals.
+        fallback :
+            The classifier for contexts from other portals; also what
+            ``find_llm`` searches.
+        """
+        self.classifiers = {}
+        for c in classifiers:
+            if c.portal in self.classifiers:
+                raise ValueError(f"Two classifiers for portal {c.portal!r}")
+            self.classifiers[c.portal] = c
+        self.fallback = fallback
+
+    @property
+    def file_assays(self) -> dict[str, FileAssay]:
+        """Return the file metadata of every portal, by bare file id."""
+        out = {}
+        for c in self.classifiers.values():
+            out.update(c.file_assays)
+        return out
+
+    def classify(self, ctx: ScopeContext) -> ScopeDecision:
+        c = self.classifiers.get(ctx.portal)
+        return (c if c is not None else self.fallback).classify(ctx)
 
 
 def load_tabular_gene_edges(graph_dir: Path | str) -> pd.DataFrame:

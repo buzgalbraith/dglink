@@ -26,11 +26,46 @@ import polars as pl
 
 from ..tabular_dataset import TabularDataset
 from .count_cutoff_classifier import CountCutoffClassifier
+from .llm_scope_classifier import LLMScopeClassifier
 from .omics_scope_classifier import OmicsScopeClassifier, build_contexts
 from .scope import Scope, ScopeContext, ScopeDecision
 
 logger = logging.getLogger(__name__)
 
+# Fallback name -> classifier class, built with its defaults when a portal
+# classifier is given the name. ``llm`` defers to a count cutoff itself when
+# it fails or is unsure. For other settings, pass a classifier instance.
+FALLBACKS: dict[str, type[OmicsScopeClassifier]] = {
+    "count": CountCutoffClassifier,
+    "llm": LLMScopeClassifier,
+}
+FALLBACK_KINDS = tuple(FALLBACKS)
+DEFAULT_FALLBACK_KIND = "count"
+
+
+def _resolve_fallback(
+        fallback: OmicsScopeClassifier | str | None) -> OmicsScopeClassifier:
+    """Return `fallback` as a classifier, building a named one with its defaults.
+
+    Parameters
+    ----------
+    fallback :
+        A classifier (returned as is), one of ``FALLBACK_KINDS``, or None
+        for ``DEFAULT_FALLBACK_KIND``.
+
+    Returns
+    -------
+    :
+        The fallback classifier.
+    """
+    if fallback is None:
+        fallback = DEFAULT_FALLBACK_KIND
+    if isinstance(fallback, str):
+        if fallback not in FALLBACKS:
+            raise ValueError(f"Unknown omics scope fallback {fallback!r}; "
+                             f"expected one of {FALLBACK_KINDS}")
+        return FALLBACKS[fallback]()
+    return fallback
 
 class FileAssay(NamedTuple):
     """Store what a portal manifest says about one file."""
@@ -119,7 +154,7 @@ class AssayMetadataClassifier(OmicsScopeClassifier):
     manifest_missing_values: frozenset[str] = frozenset()
 
     def __init__(self, rules: Sequence[AssayRule] | None = None,
-                 fallback: OmicsScopeClassifier | None = None,
+                 fallback: OmicsScopeClassifier | str | None = DEFAULT_FALLBACK_KIND,
                  manifest_path: Path | str | None = None,
                  file_assays: Mapping[str, FileAssay] | None = None) -> None:
         """Initialize the assay metadata classifier.
@@ -132,8 +167,11 @@ class AssayMetadataClassifier(OmicsScopeClassifier):
             fires for its own portal, so the rules of several portals can be
             concatenated.
         fallback :
-            The classifier for files that no rule matches. If not given, a
-            CountCutoffClassifier is used.
+            The classifier for files that no rule matches: a classifier, or
+            one of ``FALLBACK_KINDS`` (``"count"``: count cutoff; ``"llm"``:
+            LLM, then count cutoff; makes API calls), built with its
+            defaults. None means ``"count"``. Pass an instance for other
+            settings, or to share one LLM budget and cache across portals.
         manifest_path :
             The manifest to read instead of ``default_manifest``. It is read
             on first use, by ``load_file_assays``.
@@ -142,12 +180,11 @@ class AssayMetadataClassifier(OmicsScopeClassifier):
             the merged tables of several portals).
         """
         self.rules = tuple(self.assay_scope_rules if rules is None else rules)
-        self.fallback = (fallback if fallback is not None
-                         else CountCutoffClassifier())
         self.manifest_path = (manifest_path if manifest_path is not None
                               else self.default_manifest)
         self._file_assays = (dict(file_assays) if file_assays is not None
                              else None)
+        self.fallback = _resolve_fallback(fallback)
 
     def file_name(self, row: Mapping[str, str | None]) -> str | None:
         """Return a file's name from its manifest row.

@@ -558,9 +558,8 @@ def get_tabular_data(
     selected gene column is labelled reported / targeted / genome-wide after
     column selection, and the label is written to gene edges as
     ``omics_scope:string[]``. Pass the portal's classifier (e.g.
-    ``NciProteomicCommonsOmicsScopeClassifier``, or
-    ``make_omics_scope_classifier(kind, portals=[...])``) so its assay rules
-    and file metadata apply. Nothing is dropped; without a classifier,
+    ``NciProteomicCommonsOmicsScopeClassifier(fallback="count")``)
+    so its assay rules and file metadata apply. Nothing is dropped; without a classifier,
     behaviour is unchanged.
 
     Parameters
