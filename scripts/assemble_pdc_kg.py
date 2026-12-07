@@ -72,6 +72,8 @@ if __name__ == "__main__":
         tabular_iterator=tabular_iterator,
         quality_check_method="heuristic",
         omics_scope_classifier=omics_scope_classifier,
+        # Checkpoint into this portal's own graph dir, not the shared default
+        checkpoint_path=RESOURCE_PATH,
     )
 
     write_graph(node_set=node_set, edge_set=edge_set, resource_path=RESOURCE_PATH)

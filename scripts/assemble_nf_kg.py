@@ -119,6 +119,8 @@ if __name__ == "__main__":
                 tabular_iterator=tabular_groups,
                 quality_check_method=QC_METHOD,
                 omics_scope_classifier=omics_scope_classifier,
+                # The shared default graph dir, which RESUME_FROM_TABULAR reloads
+                checkpoint_path="dglink/resources/graph/",
                 provider=LLM_PROVIDER,
                 model=LLM_MODEL,
             )
