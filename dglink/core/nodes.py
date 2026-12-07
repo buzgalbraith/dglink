@@ -171,7 +171,9 @@ class NodeSet:
                 for col in self.attributes:
                     val = self.nodes[curie][col]
                     if type(val) == set:
-                        # Sort for deterministic output, then take max of 20
+                        # Sort for deterministic output, then take max of 20. For
+                        # file_id the true count is kept in n_files:int (see
+                        # dglink.core.tabular_data.add_evidence_counts)
                         val = sorted(val, key=str)[:20]
                         items = (clean_tsv_text(v, array_item=True) for v in val)
                         joined = ";".join(
