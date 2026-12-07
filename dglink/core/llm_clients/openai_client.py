@@ -74,8 +74,8 @@ class OpenAIClient(LLMClient):
                     output_tokens=getattr(usage, "output_tokens", None),
                 )
                 break
-            except:
-                logger.info(f"{self.provider} call failed retrying...")
+            except Exception as e:
+                logger.warning(f"{self.provider} call to {self.model} failed ({type(e).__name__}: {e}), retrying...")
                 num_retries += 1
                 time.sleep(retry_delay)
         assert isinstance(
