@@ -14,6 +14,14 @@ SEMANTIC_SEARCH_RESOURCE_PATH = "dglink/applications/semantic_search/neo4j/graph
 # scoped subset (see TFIDF_EDGE_ATTRIBUTE; dglink.core.tabular_data.add_edges_tf_idf)
 IDF_NODE_ATTRIBUTE = "idf:float"
 IDF_SCOPED_NODE_ATTRIBUTE = "idf_scoped:float"
+# Evidence counts: the number of distinct source files behind an edge, and behind an
+# entity (over all its file-bearing edges). string[] attributes are written with at
+# most 20 items (EdgeSet/NodeSet.write_*), so the written file_id list is only a
+# sample; these are the true counts. Set by dglink.core.tabular_data.add_evidence_counts
+# while the full file sets are in memory, then carried through load/write unchanged.
+# merge_graphs sums the node count across portals (file ids are unique per portal).
+FILE_COUNT_EDGE_ATTRIBUTE = "n_files:int"
+FILE_COUNT_NODE_ATTRIBUTE = "n_files:int"
 CORE_NODE_ATTRIBUTES = [
     "curie:ID",
     ":LABEL",
@@ -24,6 +32,7 @@ CORE_NODE_ATTRIBUTES = [
     "source:string[]",
     IDF_NODE_ATTRIBUTE,
     IDF_SCOPED_NODE_ATTRIBUTE,
+    FILE_COUNT_NODE_ATTRIBUTE,
 ]
 CORE_EDGE_ATTRIBUTES = [
     ":START_ID",
@@ -38,7 +47,8 @@ CORE_EDGE_ATTRIBUTES = [
 TABULAR_PROVENANCE_EDGE_ATTRIBUTES = [
     "raw_texts:string[]",
     "columns:string[]",
-    "file_id:string[]",
+    "file_id:string[]",  # At most 20 written; the true count is FILE_COUNT_EDGE_ATTRIBUTE
+    FILE_COUNT_EDGE_ATTRIBUTE,
 ]
 # Scores on group -> entity edges from tabular data.
 # omics_scope: reported / targeted / genome_wide (see dglink.core.omics_scope_classifiers),

@@ -9,11 +9,14 @@ recognition and INDRA for ontology typing.
 
 from .constants import (
     REPORT_PATH,
+    RESOURCE_PATH,
     GROUP_ENTITY_BIOLINK_PREDICATE,
     TFIDF_EDGE_ATTRIBUTE,
     TFIDF_SCOPED_EDGE_ATTRIBUTE,
     IDF_NODE_ATTRIBUTE,
     IDF_SCOPED_NODE_ATTRIBUTE,
+    FILE_COUNT_EDGE_ATTRIBUTE,
+    FILE_COUNT_NODE_ATTRIBUTE,
 )
 from .utils import write_graph
 from .nodes import NodeSet
@@ -459,8 +462,80 @@ def classify_column_omics_scopes(
     return omics_scope_classifier.execute(table, contexts)
 
 
-# Cap on the files counted per edge, matching the cap on string[] items when writing
-TFIDF_MAX_FILES = 20
+def _file_ids(item: dict) -> set:
+    """The non-empty file ids of an edge."""
+    return {f for f in (item.get("file_id:string[]") or ()) if f not in ("", None)}
+
+
+def stored_count(item: dict, attribute: str) -> int | None:
+    """A stored evidence count as an int, or None if unset.
+
+    Fresh builds hold ints; a graph reloaded from TSV may hold ints, floats or
+    strings, or "" for unset.
+    """
+    val = item.get(attribute, "")
+    if val in ("", None):
+        return None
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return None
+
+
+def file_count(edge: dict) -> int:
+    """The number of distinct files behind an edge.
+
+    The stored ``FILE_COUNT_EDGE_ATTRIBUTE`` if set, else the size of its file id
+    set. Prefer the stored count: after a write/reload the set holds at most 20 ids.
+    """
+    stored = stored_count(edge, FILE_COUNT_EDGE_ATTRIBUTE)
+    return stored if stored is not None else len(_file_ids(edge))
+
+
+def add_evidence_counts(node_set: NodeSet, edge_set: EdgeSet) -> tuple[NodeSet, EdgeSet]:
+    """Record how many distinct source files back each edge and each entity.
+
+    Edges with file ids get ``FILE_COUNT_EDGE_ATTRIBUTE`` = their number of distinct
+    file ids. Each node that file-bearing edges point to gets
+    ``FILE_COUNT_NODE_ATTRIBUTE`` = the number of distinct files over all of them
+    (a file shared by two groups, e.g. a GDC clinical supplement, counts once).
+
+    Call it while the full file id sets are in memory, i.e. before the graph is
+    written and reloaded: ``write_edge_set`` keeps at most 20 ids per edge. A stored
+    count is never lowered (the new value is max(stored, counted)), so calling it
+    again, or on a reloaded checkpoint whose sets were truncated, keeps true counts.
+    Edges without file ids, and nodes without file-bearing edges, are left as is.
+
+    Parameters
+    ----------
+    node_set :
+        Nodes; entity nodes get ``FILE_COUNT_NODE_ATTRIBUTE``.
+    edge_set :
+        Edges; file-bearing edges get ``FILE_COUNT_EDGE_ATTRIBUTE``.
+
+    Returns
+    -------
+    :
+        The updated node and edge sets.
+    """
+    node_files = defaultdict(set)
+    node_floor = defaultdict(int)  # Largest single-edge count per node: a lower bound
+    for edge in edge_set.edges.values():
+        files = _file_ids(edge)
+        if not files:
+            continue
+        stored = stored_count(edge, FILE_COUNT_EDGE_ATTRIBUTE) or 0
+        edge[FILE_COUNT_EDGE_ATTRIBUTE] = max(stored, len(files))
+        tail = edge[":END_ID"]
+        node_files[tail] |= files
+        node_floor[tail] = max(node_floor[tail], edge[FILE_COUNT_EDGE_ATTRIBUTE])
+    for curie, files in node_files.items():
+        node = node_set.nodes.get(curie)
+        if node is None:
+            continue
+        stored = stored_count(node, FILE_COUNT_NODE_ATTRIBUTE) or 0
+        node[FILE_COUNT_NODE_ATTRIBUTE] = max(stored, len(files), node_floor[curie])
+    return node_set, edge_set
 
 
 def add_edges_tf_idf(
@@ -469,8 +544,8 @@ def add_edges_tf_idf(
     """Score experimental group -> entity edges by TF-IDF and their entities by IDF.
 
     Each group is a document and each entity a term. An edge's term count is
-    the number of files the entity was found in (at most ``TFIDF_MAX_FILES``),
-    TF divides it by the group's total, and IDF is log2 of the number of groups
+    the number of files the entity was found in (``file_count``: the stored
+    ``FILE_COUNT_EDGE_ATTRIBUTE``, so not capped by the 20-item write limit), TF divides it by the group's total, and IDF is log2 of the number of groups
     over the number of groups linked to the entity. Experimental edges are
     ``biolink:related_to`` edges from tabular data.
 
@@ -500,10 +575,6 @@ def add_edges_tf_idf(
 
     def is_skipped(edge) -> bool:
         return not is_experimental(edge) or (scoped and is_out_of_scope(edge))
-
-    def file_count(edge) -> int:
-        files = [f for f in edge.get("file_id:string[]") if f not in ("", None)]
-        return min(len(files), TFIDF_MAX_FILES)
 
     edge_attr = TFIDF_SCOPED_EDGE_ATTRIBUTE if scoped else TFIDF_EDGE_ATTRIBUTE
     node_attr = IDF_SCOPED_NODE_ATTRIBUTE if scoped else IDF_NODE_ATTRIBUTE
@@ -545,6 +616,7 @@ def get_tabular_data(
     write_reports: bool = True,
     quality_check_method: str|None = "heuristic",
     omics_scope_classifier: OmicsScopeClassifier | None = None,
+    checkpoint_path: str | None = RESOURCE_PATH,
     **kwargs,
 ) -> list[pandas.DataFrame]:
     """Process tabular files from multiple groups and build a knowledge graph.
@@ -579,6 +651,12 @@ def get_tabular_data(
         ``hierarchical_selector``).
     omics_scope_classifier :
         The omics scope classifier. If not given, no scopes are labelled.
+    checkpoint_path :
+        Directory the graph is checkpointed to after each group, or None for no
+        checkpoints. Pass the caller's own graph directory: the default is the
+        shared ``RESOURCE_PATH`` (the NF Data Portal graph, which
+        ``assemble_nf_kg.py`` resumes from), so another portal's build left on the
+        default overwrites that graph.
     kwargs :
         Passed to the column selector.
 
@@ -663,10 +741,19 @@ def get_tabular_data(
                                                              else None)
                         cols_read.append(col_row)
 
+        # Evidence counts before every checkpoint, so a run resumed from one keeps
+        # true counts rather than recounting the 20 file ids written per edge
+        with TIMER.stage("tabular.evidence_counts"):
+            node_set, edge_set = add_evidence_counts(node_set=node_set, edge_set=edge_set)
         # Checkpoint the graph after each group (timed separately: it's I/O, not processing)
-        with TIMER.stage("tabular.checkpoint_write"):
-            write_graph(node_set=node_set, edge_set=edge_set)
+        if checkpoint_path is not None:
+            with TIMER.stage("tabular.checkpoint_write"):
+                write_graph(node_set=node_set, edge_set=edge_set,
+                            resource_path=checkpoint_path)
 
+    # Evidence counts (already set at each checkpoint; repeated so a run with no groups
+    # still has them); TF-IDF below reads them
+    node_set, edge_set = add_evidence_counts(node_set=node_set, edge_set=edge_set)
     # Score experimental edges by TF-IDF (and over the scoped subset if classified)
     node_set, edge_set = add_edges_tf_idf(node_set=node_set, edge_set=edge_set)
     if omics_scope_classifier is not None:
