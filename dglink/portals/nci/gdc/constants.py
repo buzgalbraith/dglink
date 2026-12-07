@@ -2,12 +2,17 @@
 Constants specific to the NCI Genomic Data Commons portal.
 """
 
+from pathlib import Path
+
 from pystow import module
 from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, SIMILAR_PROJECT_EDGE_ATTRIBUTES, TABULAR_EDGE_ATTRIBUTES
 
 NCI_GDC_CACHE_DIR = module("nci_genomic_data_commons").base
 # Case -> file manifest (with file assay metadata) written by the metadata pass
 GDC_MANIFEST_PATH = NCI_GDC_CACHE_DIR.joinpath("case_to_files.tsv")
+# Pinned list of the cases whose tabular files are ingested (one id per line, '#'
+# comments). Checked in, so rebuilds ingest the same cases; see assemble_gdc_kg.py.
+GDC_CASE_LIST_PATH = Path(__file__).resolve().parents[3] / "resources" / "gdc_case_ids.txt"
 
 DATA_ENDPNT = "https://api.gdc.cancer.gov/data"
 CASES_ENDPNT = "https://api.gdc.cancer.gov/cases/"
