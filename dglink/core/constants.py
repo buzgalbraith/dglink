@@ -13,6 +13,20 @@ TABULAR_FILE_TYPES = [
     ".csv",
 ]
 
+# Names of QV or log files to ignore when scanning over `.txt` files for tables. portal
+# extends the list with names specific to its pipelines (e.g. NF_TXT_EXCLUDE_NAME_TERMS).
+TXT_EXCLUDE_NAME_TERMS = [
+    # logs and run metadata
+    "log", "trace", "debug", "usage", "config", "params", "samplesheet", "software",
+    "command", "cmd", "version", "readme", "md5", "checksum",
+    # QC and summary output
+    "_qc", "qc_", r"stats?\b", r"stat\.", "statistics", "metrics", "histogram",
+    "coverage", "report", "summary",
+    # widely used QC / preprocessing tools
+    "multiqc", "fastqc", "fastp", "cutadapt", "trimming", "picard", "markduplicates",
+    "duplication", "flagstat",
+]
+
 VCF_FILE_TYPES = [
     ".vcf",
     ".gvcf",

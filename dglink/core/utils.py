@@ -200,3 +200,50 @@ def merge_resource_sets(
 
 
 
+
+
+def call_with_timeout(func, timeout_seconds: float, *args, **kwargs):
+    """Run ``func(*args, **kwargs)`` and return its result, or raise TimeoutError.
+
+    The call runs in a daemon thread, so a call that never returns (e.g. a
+    download stuck on a connection the server has closed) does not block the
+    caller or keep the process alive at exit. Such a thread is abandoned, not
+    stopped: it stays parked until the process ends.
+
+    Parameters
+    ----------
+    func : callable
+        The function to call.
+    timeout_seconds : float
+        Wall-clock limit for the call.
+    *args, **kwargs
+        Passed to ``func``.
+
+    Returns
+    -------
+    Any
+        What ``func`` returned. An exception it raised is raised again here.
+
+    Raises
+    ------
+    TimeoutError
+        If ``func`` has not returned after ``timeout_seconds``.
+    """
+    import threading
+
+    outcome = {}
+
+    def target():
+        try:
+            outcome["result"] = func(*args, **kwargs)
+        except BaseException as e:  # re-raised in the caller's thread
+            outcome["error"] = e
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(timeout_seconds)
+    if worker.is_alive():
+        raise TimeoutError(f"{getattr(func, '__name__', func)} did not return in {timeout_seconds}s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]

@@ -18,7 +18,7 @@ from .column_selectors import HeuristicSelector, LLMSelector, HierarchicalSelect
 from .tabular_dataset import TabularDataset
 from .timing import TIMER
 
-from frictionless import Schema, Resource, formats, Package
+from frictionless import Dialect, Schema, Resource, formats, Package
 import pandas
 
 
@@ -27,6 +27,7 @@ import logging
 import tqdm
 from typing import Iterator
 import os
+import re
 import time
 
 
@@ -49,6 +50,95 @@ def _is_utf8(pth: Path, sample_size: int = 1_000_000) -> bool:
         return True
     except UnicodeDecodeError:
         return False
+
+
+def select_tabular_file_names(
+    files, file_types, txt_exclude_terms=None, name_col="file_name"
+):
+    """Keep the rows of a polars file listing whose names look like tabular data.
+
+    Parameters
+    ----------
+    files : polars.DataFrame
+        File listing with a file name column.
+    file_types : list of str
+        Extensions to keep, e.g. ``[".tsv", ".csv", ".txt"]``.
+    txt_exclude_terms : list of str, optional
+        Name fragments (regexes), e.g. ``TXT_EXCLUDE_NAME_TERMS`` or a portal's
+        extension of it; ``.txt`` files whose names contain any of them, ignoring
+        case, are dropped (pipeline logs and QC output). Other extensions are never
+        dropped by them.
+    name_col : str
+        Name of the file name column.
+
+    Returns
+    -------
+    polars.DataFrame
+        The kept rows.
+    """
+    import polars as pl
+
+    name = pl.col(name_col)
+    keep = name.str.contains(f"({'|'.join(re.escape(s) for s in file_types)})$")
+    if txt_exclude_terms:
+        exclude = f"(?i)({'|'.join(txt_exclude_terms)})"
+        keep = keep & ~(name.str.ends_with(".txt") & name.str.contains(exclude))
+    return files.filter(keep)
+
+
+def _sniff_text_table(pth: Path, encoding: str | None, max_lines: int = 200):
+    """Find the delimiter, header row and leading comment rows of a ``.txt`` table.
+
+    Tool outputs often open with ``#`` lines: featureCounts writes a
+    ``# Program:...`` line above its header, and snpEff writes a comment line
+    and then a header that itself starts with ``#`` (``#GeneName\\tGeneId...``).
+    Sniffing only the first line reads such files as one column, so the
+    delimiter is taken from the first line that is not a comment instead.
+
+    Parameters
+    ----------
+    pth : Path
+        The text file.
+    encoding : str or None
+        Encoding to read it with (None: the platform default).
+    max_lines : int
+        How many leading lines to look at.
+
+    Returns
+    -------
+    tuple
+        ``(fmt, dialect)``: ``fmt`` is "tsv", "csv" or None (not a delimited
+        table that this can tell); ``dialect`` is a frictionless Dialect that
+        skips the leading comment rows, or None when there are none.
+    """
+    lead = []  # leading comment lines, in file order
+    first_data = None
+    with open(pth, encoding=encoding, errors="replace") as f:
+        for i, line in enumerate(f):
+            if i >= max_lines:
+                break
+            if not line.strip():
+                continue
+            if line.startswith("#") and first_data is None:
+                lead.append(line)
+                continue
+            first_data = line
+            break
+    if first_data is None:
+        return None, None
+    fmt = sep = None
+    for s, name in (("\t", "tsv"), (",", "csv")):  # tab first: more specific
+        if len(first_data.split(s)) > 1:
+            fmt, sep = name, s
+            break
+    if not lead:
+        return fmt, None
+    n = len(lead)
+    # snpEff style: the last comment line is the header (same number of fields as the data)
+    if sep and len(lead[-1].split(sep)) == len(first_data.split(sep)):
+        return fmt, Dialect(header_rows=[n], comment_rows=list(range(1, n)))
+    # featureCounts style: the comments sit above an ordinary header row
+    return fmt, Dialect(header_rows=[n + 1], comment_rows=list(range(1, n + 1)))
 
 
 def get_frictionless_package(pth):
@@ -82,6 +172,7 @@ def get_frictionless_package(pth):
     pac = Package()
     format = pth.suffix
     control_func = lambda x: None
+    dialect_kw = {}  # set for .txt files with leading comment rows
     # utf-8 encoding is preferred but can also try to infer it directly
     encoding = "utf-8" if _is_utf8(pth) else None
     if pth.suffix in [".xlsx", ".xls"]:
@@ -98,16 +189,23 @@ def get_frictionless_package(pth):
                 if format == ".xlsx":
                     from openpyxl import load_workbook
 
-                    col_names = load_workbook(pth, read_only=True)
+                    col_names = load_workbook(pth, read_only=True).sheetnames
                 else:
                     col_names = pandas.ExcelFile(pth).sheet_names
                 # This check makes it type safe. I do not think should have any effect remove if does
                 if not isinstance(col_names, list):
                     raise ValueError(f"col_names of type {type(col_names)} unexpected")
 
-                for sheet in col_names:
+                # Name each resource after its sheet (as Package(pth) does): by default
+                # they would all take the file's name and overwrite each other downstream
+                used = set()
+                for i, sheet in enumerate(col_names):
+                    name = re.sub(r"[^a-z0-9._-]+", "-", str(sheet).lower()).strip("-")
+                    if not name or name in used:
+                        name = f"{name or 'sheet'}-{i}"
+                    used.add(name)
                     pac.add_resource(
-                        Resource(pth, control=formats.ExcelControl(sheet=sheet))
+                        Resource(pth, name=name, control=formats.ExcelControl(sheet=sheet))
                     )
                 control_func = lambda x: formats.ExcelControl(
                     sheet=x.dialect.controls[0].sheet
@@ -117,25 +215,23 @@ def get_frictionless_package(pth):
                 pac.add_resource(Resource(pth, format="tsv"))
                 format = ".tsv"
     elif pth.suffix == ".txt":
-        # Check first line
-        with open(pth) as tmp:
-            first_line = tmp.readline()
-        # Check tab-separated first (more specific)
-        if len(first_line.split("\t")) > 1:
-            pac.add_resource(Resource(pth, format="tsv", encoding=encoding))
-            format = ".tsv"
-        # Then check comma-separated
-        elif len(first_line.split(",")) > 1:
-            pac.add_resource(Resource(pth, format="csv", encoding=encoding))
-            format = ".csv"
+        # Delimiter from the first non-comment line; leading '#' rows skipped
+        fmt, dialect = _sniff_text_table(pth, encoding)
+        extra = {"dialect": dialect} if dialect is not None else {}
+        if fmt is not None:
+            pac.add_resource(Resource(pth, format=fmt, encoding=encoding, **extra))
+            format = f".{fmt}"
         # Fallback: let Frictionless auto-detect
         else:
-            pac.add_resource(Resource(pth, encoding=encoding))
+            pac.add_resource(Resource(pth, encoding=encoding, **extra))
+        if dialect is not None:
+            dialect_kw = {"dialect": dialect}
     else:
         pac.add_resource(Resource(pth, encoding=encoding))
     for res in pac.resources:
         raw_schema = Schema.describe(
-            res.path, control=control_func(res), format=format, encoding=encoding
+            res.path, control=control_func(res), format=format, encoding=encoding,
+            **dialect_kw,
         )
         to_drop = [field.name for field in raw_schema.fields if field.type != "string"]
         for x in to_drop:

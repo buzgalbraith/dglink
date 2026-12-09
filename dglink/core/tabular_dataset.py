@@ -14,19 +14,82 @@ import re
 logger = logging.getLogger(__name__)
 
 TERM_EXCLUSION_LIST = ["yes", "na", "large", "std", "dead"]
-COLUMN_EXCLUSION_LIST = ["Vendor"]
+COLUMN_EXCLUSION_LIST = [
+    "Vendor",
+    "Modifications",  # peptide modifications, e.g. 'N-Term(TMT6plex), M5(Oxidation)'
+]
 
 _HEX_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
 _SPACE_SUBSTITUTE_RE = re.compile(r"[_~]+")
+_PIPE_RE = re.compile(r"\s*\|\s*")
+# UniProt FASTA headers and IDs, e.g. '>sp|P06213|INSR_HUMAN Insulin receptor OS=Homo
+# sapiens GN=INSR PE=1 SV=4', 'sp|P02768|ALBU_HUMAN' or '>Q9D8N0 ... GN=Eef1g'
+# (accession format from https://www.uniprot.org/help/accession_numbers)
+_UNIPROT_ACCESSION = r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})"
+_UNIPROT_ID_RE = re.compile(
+    rf"^\s*(?:>?(?:sp|tr)\|(?P<acc>{_UNIPROT_ACCESSION})(?:-\d+)?\|\S*"
+    rf"|>(?P<bare>{_UNIPROT_ACCESSION})(?:-\d+)?\b)(?P<rest>.*)$"
+)
+_GENE_NAME_RE = re.compile(r"\bGN=(\S+)")
+# A cell that only lists peptide modifications, as residue+position(name):
+# 'N-Term(TMT6plex), M5(Oxidation), T6(Phospho)'. Grounding reads 'M5' or 'C14' as
+# chemicals or cell lines, so such cells are not grounded wherever they appear.
+_MODIFICATION = r"(?:N-Term|C-Term|[A-Z]\d+)\([A-Za-z0-9 :+-]+\)"
+_MODIFICATIONS_RE = re.compile(rf"^\s*{_MODIFICATION}(?:\s*[,;]\s*{_MODIFICATION})*\s*$")
+
+
+def uniprot_gene_name(text: str) -> str | None:
+    """Return the gene name a UniProt FASTA header or ID names, or None if it is not one.
+
+    Proteomics tables (e.g. MaxQuant 'Fasta headers' and 'Protein IDs' columns) hold
+    values such as '>sp|P06213|INSR_HUMAN Insulin receptor OS=Homo sapiens GN=INSR'
+    or 'sp|P02768|ALBU_HUMAN'. Grounding them as free text finds words like 'sp' or
+    'Human'. The gene is taken from 'GN=' when present, else from the accession via
+    INDRA's offline UniProt mapping. Only the first entry of a ';'-joined list is read,
+    as grounding reads only the first span of a value.
+
+    Parameters
+    ----------
+    text : str
+        A cell value.
+
+    Returns
+    -------
+    str or None
+        The gene name ('INSR'); the header's description when neither 'GN=' nor the
+        mapping gives one; None when ``text`` is not a UniProt header or ID.
+    """
+    match = _UNIPROT_ID_RE.match(text.split(";")[0])
+    if not match:
+        return None
+    rest = match.group("rest")
+    gene = _GENE_NAME_RE.search(rest)
+    if gene:
+        return gene.group(1)
+    from indra.databases import uniprot_client
+
+    accession = match.group("acc") or match.group("bare")
+    gene = uniprot_client.get_gene_name(accession)
+    if gene:
+        return gene
+    description = rest.split(" OS=")[0].strip()
+    return description or accession
 
 
 def normalize_for_grounding(text: str) -> str:
     """Undo VCF/ClinVar-style space substitution so Gilda can tokenize values.
 
-    For example, 'Raine~syndrome' becomes 'Raine syndrome'.
+    For example, 'Raine~syndrome' becomes 'Raine syndrome'. A '|' is spaced out so
+    each side is its own token: 'KIR2DL5A|ENSG00000215764' becomes
+    'KIR2DL5A | ENSG00000215764', and the first span (the symbol) is grounded.
+    A UniProt FASTA header or ID becomes the gene it names (see uniprot_gene_name).
     """
+    gene = uniprot_gene_name(text)
+    if gene is not None:
+        return gene
     text = _HEX_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
     text = _SPACE_SUBSTITUTE_RE.sub(" ", text)
+    text = _PIPE_RE.sub(" | ", text)
     return text.strip()
 
 
@@ -190,6 +253,8 @@ class TabularDataset:
             text does not ground or its match is one of this table's
             `terms_to_exclude`.
         """
+        if _MODIFICATIONS_RE.match(text):
+            return pandas.NA, pandas.NA, pandas.NA, pandas.NA
         grounding = annotate_text(normalize_for_grounding(text), grounder)
         if grounding is None or grounding.norm_text in self.terms_to_exclude:
             return pandas.NA, pandas.NA, pandas.NA, pandas.NA
