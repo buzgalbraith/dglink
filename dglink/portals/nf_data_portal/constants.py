@@ -1,6 +1,7 @@
 import os
 
 from dglink.core.optional_deps import import_optional
+from dglink.core.constants import TABULAR_FILE_TYPES, TXT_EXCLUDE_NAME_TERMS
 
 synapseclient = import_optional("synapseclient", "synapse")
 
@@ -180,6 +181,31 @@ NF_TOOL_AGENT_FIELDS = ["investigatorName", "institution"]
 # after the cell line or model too
 NF_TOOL_STUDY_FIELDS = ["modelSystemName", "specimenID", "individualID"]
 
+
+# --- tabular files -----------------------------------------------------------------
+# Wall-clock limit for one file download (utils.safe_download); longer counts as failed.
+# Generous so large files on a slow link still finish.
+NF_DOWNLOAD_TIMEOUT_SECONDS = 30 * 60
+# NF also ingests .txt: much of its tabular data (count tables, snpEff, proteomics) is .txt
+NF_TABULAR_FILE_TYPES = [*TABULAR_FILE_TYPES, ".txt"]
+# .txt files dropped by name: the generic list plus outputs of the nf-core RNA-seq and
+# sarek modules found on the portal (RSeQC, Qualimap, dupRadar, STAR, Salmon) and NF
+# portal-specific names. "star" and "junction" are too broad for the generic list.
+NF_TXT_EXCLUDE_NAME_TERMS = [
+    *TXT_EXCLUDE_NAME_TERMS,
+    # RSeQC
+    "rseqc", "bam_stat", "inner_distance", "infer_experiment", "junction",
+    "read_distribution", "clipping", "nucleotide_content", "insert_size",
+    "mapping_quality", "homopolymer", "gc-content",
+    # Qualimap
+    "qualimap", "genome_results", "genome_fraction",
+    # dupRadar, preseq/mosdepth
+    "dupmatrix", "intercept_slope", "chromdepth",
+    # STAR, Salmon
+    "star", "salmon_meta", "lib_format", "aux_info", "flendist",
+    # NF portal
+    "newpatientnameid",
+]
 
 # --- node and edge attributes ----------------------------------------------------
 NODE_ATTRIBUTES = [

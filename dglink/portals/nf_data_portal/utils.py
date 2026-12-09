@@ -1,9 +1,11 @@
 from .constants import syn, NF_DATA_PORTAL_CACHE_DIR, NF_CURIE_PREFIX, NF_PLACEHOLDER_VALUES, NF_LABEL_TO_BIOLINK, \
-    GROUND_FIELDS, NF_GROUND_FIELD_CATEGORIES, NF_GROUNDING_MIN_SPAN_FRACTION, NF_UNGROUNDED_CATEGORY, \
+    NF_GROUND_FIELD_CATEGORIES, NF_GROUNDING_MIN_SPAN_FRACTION, NF_UNGROUNDED_CATEGORY, \
     NF_KG_SCHEMA, NF_STUDIES_BASE_URL, NF_OWN_NAMESPACE_FIELDS, NF_TOOLS_TABLE, NF_PERSON_FIELDS, \
-    NF_STUDIES_TABLE
-from dglink.core.constants import TABULAR_FILE_TYPES, DGLINK_CACHE, REPORT_PATH
+    NF_STUDIES_TABLE, NF_TABULAR_FILE_TYPES, NF_TXT_EXCLUDE_NAME_TERMS, NF_DOWNLOAD_TIMEOUT_SECONDS
+from dglink.core.constants import DGLINK_CACHE, REPORT_PATH
+from dglink.core.tabular_data import select_tabular_file_names
 from dglink.core import _is_empty
+from dglink.core.utils import call_with_timeout
 from dglink import NodeSet, EdgeSet
 from dglink.core.grounding import ground_entity, slugify
 from dglink.core.timing import TIMER
@@ -72,16 +74,33 @@ def _studies_table() -> dict:
     return {row["studyId"]: row for row in df.to_dict("records")}
 
 
-def safe_download(syn_id:str)->str|None:
-    """Download a file from the NF Data Portal, returning None on failure."""
+def safe_download(syn_id:str, timeout_seconds:float=NF_DOWNLOAD_TIMEOUT_SECONDS)->str|None:
+    """Download a file from the NF Data Portal, returning None on failure.
+
+    A download that has not finished after ``timeout_seconds`` counts as a
+    failure: synapseclient can hang forever on connections the server has
+    closed, which would otherwise stall the whole crawl.
+    """
     try:
         with TIMER.stage("download"):
-            entity = syn.get(syn_id, ifcollision="keep.local") # Keep local file if already downloaded ie do not re-download.
+            entity = call_with_timeout(
+                syn.get, timeout_seconds, syn_id, ifcollision="keep.local"
+            ) # Keep local file if already downloaded ie do not re-download.
+        # syn.get can return no path, e.g. when its cache index points at a copy
+        # outside the Synapse cache ("Found existing file at ..., skipping download")
+        if not entity.path or not os.path.exists(entity.path):
+            TIMER.add("download", failed=1, no_path=1)
+            logger.warning(f"Could not download file {syn_id}: syn.get returned no local path ({entity.path})")
+            return None
         try:
             TIMER.add("download", files=1, bytes=os.path.getsize(entity.path))
-        except (OSError, TypeError):
+        except OSError:
             TIMER.add("download", files=1)
         return entity.path
+    except TimeoutError:
+        TIMER.add("download", failed=1, timed_out=1)
+        logger.warning(f"Gave up on file {syn_id}: download did not finish in {timeout_seconds}s")
+        return None
     except Exception:
         TIMER.add("download", failed=1)
         logger.warning(f"Could not download file {syn_id}", exc_info=True)
@@ -115,9 +134,11 @@ def fetch_nf_tabular_files()->pl.DataFrame:
         with TIMER.stage("crawl_file_listing"):
             project_files = get_projects_files(project_ids=project_ids, )
         # Filter for tabular projects
-        file_types_pattern = f"({'|'.join(re.escape(s) for s in TABULAR_FILE_TYPES)})$"
-        tabular_project_files = project_files.filter(
-            pl.col("file_name").str.contains(file_types_pattern)
+        # .txt is kept too, except pipeline log/QC output (matched by file name)
+        tabular_project_files = select_tabular_file_names(
+            project_files,
+            file_types=NF_TABULAR_FILE_TYPES,
+            txt_exclude_terms=NF_TXT_EXCLUDE_NAME_TERMS,
         )
         tabular_project_files = tabular_project_files.with_columns(
             file_path=pl.col('file_syn_id').map_elements(
