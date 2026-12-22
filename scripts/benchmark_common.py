@@ -13,6 +13,7 @@ file for the benchmark.
 
 import argparse
 import copy
+import inspect
 import logging
 import os
 from collections.abc import Callable, Iterator
@@ -101,6 +102,23 @@ def load_benchmark(path: str) -> pl.DataFrame:
     return benchmark.with_columns(pl.col("is_entity_col").cast(pl.Boolean))
 
 
+# load_file(group_identifier, fp) returns (dfs, read_states); the newer load_file(fp)
+# (PR #15) returns TabularDatasets, or an error string for an unreadable file.
+# Remove the old branch once #15 is merged.
+_OLD_LOAD_FILE = "group_identifier" in inspect.signature(load_file).parameters
+
+
+def _load_sheet(group_id: str, fp: str, sheet) -> TabularDataset | None:
+    """The `sheet` of `fp` as a TabularDataset, or None if the file has no such readable sheet."""
+    if _OLD_LOAD_FILE:
+        dfs, read_states = load_file(group_identifier=group_id, fp=fp)
+        sheet_idx = next((i for i, s in enumerate(read_states) if s["sheet"] == sheet), None)
+        if sheet_idx is None:
+            return None
+        return TabularDataset(dataset_path=Path(fp), sheet_name=sheet, table=dfs[sheet_idx])
+    return next((s for s in load_file(fp) if not isinstance(s, str) and s.sheet_name == sheet), None)
+
+
 def iter_tables(benchmark: pl.DataFrame, desc: str) -> Iterator[tuple[TabularDataset, pl.DataFrame]]:
     """Yield each benchmark table once, grounded, with its benchmark rows.
 
@@ -108,11 +126,9 @@ def iter_tables(benchmark: pl.DataFrame, desc: str) -> Iterator[tuple[TabularDat
     """
     groups = benchmark.group_by(["group_identifier", "fp", "sheet"], maintain_order=True)
     for (group_id, fp, sheet), rows in tqdm(list(groups), desc=desc, unit="table"):
-        dfs, read_states = load_file(group_identifier=group_id, fp=fp)
-        sheet_idx = next((i for i, s in enumerate(read_states) if s["sheet"] == sheet), None)
-        if sheet_idx is None:
+        table = _load_sheet(group_id, fp, sheet)
+        if table is None:
             raise ValueError(f"Sheet {sheet!r} not found in {fp}")
-        table = TabularDataset(dataset_path=Path(fp), sheet_name=sheet, table=dfs[sheet_idx])
         table.ground_table()
         yield table, rows
 
