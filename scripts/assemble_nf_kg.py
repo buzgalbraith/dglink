@@ -8,7 +8,7 @@ from dglink import NodeSet, EdgeSet, get_projects, write_graph, load_graph
 from dglink.core.tabular_data import get_tabular_data
 from dglink.core.omics_scope_classifiers import LLMScopeClassifier
 from dglink.portals.nf_data_portal import (
-    get_tabular_iterator, get_wikis, get_publications, get_tools, get_meta, get_fastq_metadata,
+    get_tabular_iterator, get_wikis, get_metadata_tables, get_publications, get_tools, get_meta, get_fastq_metadata,
     NfDataPortalOmicsScopeClassifier, cache_file_annotations,
 )
 from dglink.portals.nf_data_portal.constants import NODE_ATTRIBUTES, EDGE_ATTRIBUTES, NF_STUDIES_BASE_URL, NF_LABEL_TO_BIOLINK
@@ -116,6 +116,14 @@ if __name__ == "__main__":
     # Load in wikis
     with TIMER.stage("wikis"):
         node_set, edge_set = get_wikis(
+            node_set=node_set,
+            edge_set=edge_set,
+            project_ids=project_ids,
+            write_set=True,
+        )
+    # Load in the projects' Synapse metadata tables
+    with TIMER.stage("metadata_tables"):
+        node_set, edge_set = get_metadata_tables(
             node_set=node_set,
             edge_set=edge_set,
             project_ids=project_ids,
