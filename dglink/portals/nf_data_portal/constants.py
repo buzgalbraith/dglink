@@ -18,7 +18,7 @@ else:
         ) from e
 
 NF_STUDIES_BASE_URL = "https://nf.synapse.org/Explore/Studies/{study_id}/Details"
-# Every NF study, with its name and summary (cached by utils.download_all_nf_studies)
+# Every NF study, with its name and summary (queried fresh each build by utils._nf_studies_path)
 NF_STUDIES_TABLE = "syn52694652"
 NF_DATA_PORTAL_CACHE_DIR = os.path.join(
     os.getenv("HOME"),
@@ -186,6 +186,14 @@ NF_TOOL_STUDY_FIELDS = ["modelSystemName", "specimenID", "individualID"]
 # Wall-clock limit for one file download (utils.safe_download); longer counts as failed.
 # Generous so large files on a slow link still finish.
 NF_DOWNLOAD_TIMEOUT_SECONDS = 30 * 60
+# File listing (utils.list_nf_study_files): the files view is the index, attributing each
+# file to its study by the studyId annotation (so files kept in another Synapse project are
+# found); folder walks of each study's project add the unannotated files the view misses.
+# A project's walk is redone when it is older than this, or when the view shows files in
+# that project the walk does not have.
+NF_CRAWL_MAX_AGE_DAYS = 30
+NF_FILES_VIEW_COLUMNS = ["id", "name", "studyId", "projectId", "parentId", "fileFormat",
+                         "dataType", "dataFileSizeBytes", "modifiedOn", "currentVersion"]
 # NF also ingests .txt: much of its tabular data (count tables, snpEff, proteomics) is .txt
 NF_TABULAR_FILE_TYPES = [*TABULAR_FILE_TYPES, ".txt"]
 # .txt files dropped by name: the generic list plus outputs of the nf-core RNA-seq and
