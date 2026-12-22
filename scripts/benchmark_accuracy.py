@@ -6,9 +6,7 @@ import polars as pl
 from dglink.core.constants import REPORT_PATH
 from dglink.core.tabular_data import load_file
 from dglink.core.column_selectors import LLMSelector, HeuristicSelector
-from dglink.core.tabular_dataset import TabularDataset
 import os
-from pathlib import Path
 from tqdm import tqdm
 import logging
 
@@ -49,14 +47,12 @@ def run_benchmark(
         group_id = benchmark_row.get("group_identifier", "")
         fp = benchmark_row.get("fp", "")
         target_sheet = benchmark_row.get("sheet", "")
-        dfs, read_states = load_file(group_identifier=group_id, fp=fp)
-        sheet_idx = 0
+        sheets = {s.sheet_name: s for s in load_file(fp) if not isinstance(s, str)}
         column = benchmark_row.get("column", "")
-        while read_states[sheet_idx]["sheet"] != target_sheet:
-            sheet_idx += 1
-        df = dfs[sheet_idx]
+        table = sheets.get(target_sheet)
+        if table is None:
+            raise ValueError(f"Sheet {target_sheet!r} not found in {fp}")
         record["column"] = column
-        table = TabularDataset(dataset_path=Path(fp), sheet_name=target_sheet, table=df)
         # Try to ground everything in the dataframe
         table.ground_table()
         selector = HeuristicSelector()

@@ -70,11 +70,8 @@ if __name__ == "__main__":
                 )
                 continue
             # Get the proper dataset
-            dfs, read_states = load_file(group_identifier=group_id, fp=dataset_path)
-            sheet_idx = 0
-            while read_states[sheet_idx]["sheet"] != target_sheet:
-                sheet_idx += 1
-            df = dfs[sheet_idx]
+            sheets = {s.sheet_name: s for s in load_file(dataset_path) if not isinstance(s, str)}
+            df = sheets[target_sheet].table
             col_view = df[target_col]
             # Open in file viewer
             cmd = ["open", dataset_path]

@@ -6,9 +6,7 @@ import polars as pl
 from dglink.core.constants import REPORT_PATH
 from dglink.core.tabular_data import load_file
 from dglink.core.column_selectors import LLMSelector, HeuristicSelector
-from dglink.core.tabular_dataset import TabularDataset
 import os
-from pathlib import Path
 from tqdm import tqdm
 import time
 import logging
@@ -38,13 +36,11 @@ def run_benchmark(
     ):
         group_id = benchmark_row.get("group_identifier", "")
         fp = benchmark_row.get("fp", "")
-        dfs, read_states = load_file(group_identifier=group_id, fp=fp)
-        for df, read_states in zip(dfs, read_states):
+        for table in load_file(fp):
+            if isinstance(table, str):  # unreadable file
+                continue
             record = {}
-            sheet_name = read_states.get("sheet", None)
-            table = TabularDataset(
-                dataset_path=Path(fp), sheet_name=sheet_name, table=df
-            )
+            sheet_name = table.sheet_name
             # Try to ground everything in the dataframe
             table.ground_table()
             llm_times = []
