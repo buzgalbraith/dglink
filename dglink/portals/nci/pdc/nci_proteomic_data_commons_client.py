@@ -3,7 +3,7 @@ Client for querying and downloading data from the NCI Proteomic Data Commons.
 """
 
 from dglink.core.api_clients import GqlClient
-from .constants import NCI_PDC_CACHE_DIR, PDC_GQL_ENDPOINT
+from .constants import NCI_PDC_CACHE_DIR, PDC_GQL_ENDPOINT, PDC_MANIFEST_PATH
 
 import polars as pl
 from dglink.core.optional_deps import import_optional
@@ -151,9 +151,9 @@ class NciProteomicCommonsClient:
 
         Notes
         -----
-        Stores results in `NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv")`.
+        Stores results in `PDC_MANIFEST_PATH`.
         """
-        files_df_path = NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv")
+        files_df_path = PDC_MANIFEST_PATH
         study_files_df = self._read_manifest()
         if study_files_df is not None:
             hit = study_files_df.filter(pl.col("study_id").eq(study_id))
@@ -264,7 +264,7 @@ class NciProteomicCommonsClient:
         downloaded) so callers can rely on it regardless of how the on-disk
         manifest was written.
         """
-        files_df_path = NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv")
+        files_df_path = PDC_MANIFEST_PATH
         if not os.path.exists(files_df_path):
             return None
         files_df = pl.read_csv(files_df_path, separator="\t").cast(
@@ -300,7 +300,7 @@ class NciProteomicCommonsClient:
             .drop("_downloaded_path")
         )
         files_df.write_csv(
-            NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv"), separator="\t"
+            PDC_MANIFEST_PATH, separator="\t"
         )
 
     def _verify_md5(self, path, expected_md5) -> bool:

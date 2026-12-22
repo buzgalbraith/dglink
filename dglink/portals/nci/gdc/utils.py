@@ -7,6 +7,8 @@ from .constants import (
     GDC_RELATION,
     GDC_CURIE_PREFIX,
     NCI_GDC_CACHE_DIR,
+    GDC_MANIFEST_PATH,
+    GDC_CASE_LIST_PATH,
 )
 from dglink import NodeSet, EdgeSet, write_graph
 from dglink.core.constants import REPORT_PATH
@@ -24,7 +26,57 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-MANIFEST_PATH = NCI_GDC_CACHE_DIR.joinpath("case_to_files.tsv")
+MANIFEST_PATH = GDC_MANIFEST_PATH
+
+
+def _open_tsv_files(files_df: pl.DataFrame) -> pl.DataFrame:
+    """The manifest rows that are ingestible: open-access TSV files."""
+    return files_df.filter(
+        pl.col("file_access").eq("open") & pl.col("file_data_format").eq("TSV")
+    )
+
+
+def sample_case_ids(n_cases: int, seed: int, manifest_path=MANIFEST_PATH) -> list[str]:
+    """Sample cases that have open TSV files, reproducibly.
+
+    The candidate case ids are de-duplicated and sorted before sampling, so the
+    sample depends only on the manifest's contents, the seed and the polars
+    version, not on row or group order (``group_by`` order is not stable).
+
+    Parameters
+    ----------
+    n_cases :
+        The number of cases to sample (all candidates if fewer).
+    seed :
+        The sampling seed.
+    manifest_path :
+        The case -> file manifest.
+
+    Returns
+    -------
+    :
+        The sampled case ids, sorted.
+    """
+    files_df = pl.read_csv(manifest_path, separator="\t", infer_schema_length=0)
+    candidates = _open_tsv_files(files_df).select("case_id").unique().sort("case_id")
+    n = min(n_cases, candidates.height)
+    return sorted(candidates.sample(n, seed=seed)["case_id"].to_list())
+
+
+def read_case_list(path=GDC_CASE_LIST_PATH) -> list[str]:
+    """Read a case list file: one case id per line, '#' lines are comments."""
+    with open(path) as f:
+        ids = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"duplicate case ids in {path}")
+    return ids
+
+
+def write_case_list(case_ids: list[str], path=GDC_CASE_LIST_PATH, header: str = "") -> None:
+    """Write a case list file (sorted ids, optional '#' header lines)."""
+    lines = [f"# {h}" if h else "#" for h in header.splitlines()] if header else []
+    with open(path, "w") as f:
+        f.write("\n".join(lines + sorted(case_ids)) + "\n")
 
 
 def connect_cases_to_files(
@@ -327,6 +379,7 @@ def get_case_hierarchy(
     number_cases_arg: int | None = None,
     batch_length: int = 500,
     include_biospecimen: bool = True,
+    checkpoint_path: str | None = None,
 ):
     """Connect cases to all downstream objects.
 
@@ -339,6 +392,11 @@ def get_case_hierarchy(
     keeping only cases, projects/studies and diagnoses. No content is extracted
     from specimen nodes, so this is a lossless prune for the extraction /
     cross-portal-integration story.
+
+    `checkpoint_path` is the directory the graph is checkpointed to every
+    ``10 * batch_length`` cases and at the end, or None (default) for no
+    checkpoints. It used to be the shared default graph directory, which holds the
+    NF Data Portal graph, so a GDC build overwrote it; pass the GDC graph's own.
     """
     # Filter for a specific list of cases
     if case_list is not None:
@@ -382,9 +440,10 @@ def get_case_hierarchy(
             edge_set=edge_set,
             include_biospecimen=include_biospecimen,
         )
-        if x % (batch_length * 10) == 0:
-            write_graph(node_set, edge_set)
-    write_graph(node_set, edge_set)
+        if checkpoint_path is not None and x % (batch_length * 10) == 0:
+            write_graph(node_set, edge_set, resource_path=checkpoint_path)
+    if checkpoint_path is not None:
+        write_graph(node_set, edge_set, resource_path=checkpoint_path)
     os.makedirs(NCI_GDC_CACHE_DIR, exist_ok=True)
     if isinstance(case_to_files, pl.DataFrame):
         case_to_files.write_csv(MANIFEST_PATH, separator="\t")

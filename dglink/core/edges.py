@@ -4,7 +4,7 @@ import os
 import polars as pl
 
 
-from .nodes import _is_empty
+from .nodes import _is_empty, _records_to_dataframe
 from .tsv import clean_tsv_text
 
 class Edge:
@@ -143,7 +143,9 @@ class EdgeSet:
                 for col in self.attributes:
                     val = self.edges[curie][col]
                     if type(val) == set:
-                        # Sort for deterministic output, then take max of 20
+                        # Sort for deterministic output, then take max of 20. For
+                        # file_id the true count is kept in n_files:int (see
+                        # dglink.core.tabular_data.add_evidence_counts)
                         val = sorted(val, key=str)[:20]
                         items = (clean_tsv_text(v, array_item=True) for v in val)
                         joined = ";".join(v for v in items if v)
@@ -154,7 +156,14 @@ class EdgeSet:
                         val = clean_tsv_text(val)
                     write_str += f"{val}" + "\t"
                 write_str = write_str.replace('""', '')
-                f.write(write_str[:-1] + "\n")   
+                f.write(write_str[:-1] + "\n")
+
+    def to_dataframe(self, max_items: int | None = 20) -> pl.DataFrame:
+        """Edges as a DataFrame; ``string[]`` attributes become list[str] columns.
+
+        `max_items` caps each list as ``write_edge_set`` does (None keeps all).
+        """
+        return _records_to_dataframe(self.edges.values(), self.attributes, max_items)
 
     def pascalify_edges(self):
         pascalify = lambda x: "".join(w.capitalize() for w in x.replace("biolink:", "").split("_"))

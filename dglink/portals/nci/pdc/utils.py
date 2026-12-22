@@ -1,6 +1,7 @@
 from .nci_proteomic_data_commons_client import NciProteomicCommonsClient
 from .constants import (
     NCI_PDC_CACHE_DIR,
+    PDC_MANIFEST_PATH,
     NCI_TABULAR_FILE_TYPES,
     PDC_LABEL_TO_BIOLINK,
     PDC_EDGE_TO_BIOLINK,
@@ -350,7 +351,7 @@ def get_tabular_iterator(study_list: list[str] | None = None) -> tuple[list, Ite
     iterator : Iterator
         The iterator over (study_curie, file_paths, file_ids) tuples.
     """
-    manifest = NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv")
+    manifest = PDC_MANIFEST_PATH
     files_df = pl.read_csv(manifest, separator="\t").cast({"study_id": pl.String})
     files_df = files_df.filter(
         pl.col("file_format").is_in(NCI_TABULAR_FILE_TYPES)

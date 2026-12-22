@@ -1,7 +1,10 @@
 from pystow import module
+from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, TABULAR_EDGE_ATTRIBUTES
 
 # Module store info
 NCI_PDC_CACHE_DIR = module("nci_proteomic_data_commons").base
+# Study -> file manifest (with file assay metadata)
+PDC_MANIFEST_PATH = NCI_PDC_CACHE_DIR.joinpath("study_to_files.tsv")
 
 # API endpoints
 PDC_GQL_ENDPOINT = "https://pdc.cancer.gov/graphql"
@@ -12,14 +15,7 @@ NCI_TABULAR_FILE_TYPES = ["csv", "xls", "xlsx", "ods", "txt", "tsv"]
 
 
 NODE_ATTRIBUTES = [
-    # Core fields - all nodes should have these, the rest are optional
-    "curie:ID",
-    ":LABEL",
-    "raw_label",  # PDC-native type (e.g. "aliquot") kept alongside the Biolink category
-    "name",
-    "iri",
-    "grounded:boolean",  # True if name/curie came from ontology grounding, false if raw text
-    "source:string[]",
+    *CORE_NODE_ATTRIBUTES,
     "submitter_id:string[]",  # Human-readable PDC submitter id(s); an alias, not a node
     # Study fields
     "analytical_fraction",
@@ -33,24 +29,15 @@ NODE_ATTRIBUTES = [
     "taxon",
     "pool",
     "status",
-    # NB: tabular provenance (raw_texts / columns / file_id) is NOT a node attribute — it
-    # rides on the group -> entity edge (see EDGE_ATTRIBUTES) to stay per-portal after merge
+    # NB: tabular provenance is NOT a node attribute, see TABULAR_EDGE_ATTRIBUTES
 ]
 EDGE_ATTRIBUTES = [
-    # Core fields - all edges should have these, the rest are optional
-    ":START_ID",
-    ":END_ID",
-    ":TYPE",
-    "raw_type",  # PDC-native relation preserved alongside the Biolink predicate
-    "source:string[]",
+    *CORE_EDGE_ATTRIBUTES,
     # Disease qualifiers carried on the parent -> disease edge (kept off the grounded
     # Disease concept node so it merges across portals)
     "disease_type",
     "primary_site",
-    # Tabular provenance — which file / column / raw text an extracted entity was found in
-    "raw_texts:string[]",
-    "columns:string[]",
-    "file_id:string[]",
+    *TABULAR_EDGE_ATTRIBUTES,
 ]
 
 # --- Biolink mapping ------------------------------------------------------

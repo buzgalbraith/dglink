@@ -9,20 +9,35 @@ recognition and INDRA for ontology typing.
 
 from .constants import (
     REPORT_PATH,
+    RESOURCE_PATH,
     GROUP_ENTITY_BIOLINK_PREDICATE,
+    TFIDF_EDGE_ATTRIBUTE,
+    TFIDF_SCOPED_EDGE_ATTRIBUTE,
+    IDF_NODE_ATTRIBUTE,
+    IDF_SCOPED_NODE_ATTRIBUTE,
+    FILE_COUNT_EDGE_ATTRIBUTE,
+    FILE_COUNT_NODE_ATTRIBUTE,
 )
 from .utils import write_graph
 from .nodes import NodeSet
 from .edges import EdgeSet
 from .column_selectors import HeuristicSelector, LLMSelector, HierarchicalSelector
 from .tabular_dataset import TabularDataset
+from .omics_scope_classifiers import (
+    GENE_ENTITY_TYPES,
+    OMICS_SCOPE_EDGE_ATTRIBUTE,
+    OmicsScopeClassifier,
+    ScopeDecision,
+)
 from .timing import TIMER
 
 from frictionless import Schema, Resource, formats, Package
 import pandas
+from numpy import log2
 
 
 from pathlib import Path
+from collections import defaultdict
 import logging
 import tqdm
 from typing import Iterator
@@ -238,6 +253,11 @@ def extract_df_graph(
     Tracks provenance by storing raw text, column names, and file IDs in edge
     attributes. Edge types are dynamically created based on entity type
     (e.g., "has_protein"), unless the table uses Biolink entity types.
+
+    If an omics scope classifier has labelled the table
+    (``table.entity_omics_scope``), gene edges also get the column's scope in
+    ``omics_scope:string[]`` (kept only if the edge set declares that
+    attribute).
     """
     pascalify = lambda x: "".join(
         w.capitalize() for w in x.removeprefix("biolink:").split("_")
@@ -246,6 +266,7 @@ def extract_df_graph(
         f"has_{x}" if not table.biolink_entity_types else GROUP_ENTITY_BIOLINK_PREDICATE
     )
     source = set(["tabular_data", "experimental_data"])
+    entity_omics_scope = getattr(table, "entity_omics_scope", None) or {}
     for _, row in table.table.iterrows():
         for col in table.entity_columns:
             entity = row[f"{col}_entity"]
@@ -271,17 +292,20 @@ def extract_df_graph(
                 # provenance, so it lives on the group -> entity edge rather than the entity
                 # node. Edges are single-portal, so after merging portals the file -> portal
                 # mapping stays unambiguous (a shared node would conflate them).
-                edge_set.update_edges(
-                    {
-                        ":START_ID": group_identifier,
-                        ":END_ID": entity,
-                        ":TYPE": generate_edge_type(entity_type),
-                        "source:string[]": source,
-                        "raw_texts:string[]": raw_text,
-                        "columns:string[]": column_name,
-                        "file_id:string[]": file_id,
-                    }
-                )
+                edge = {
+                    ":START_ID": group_identifier,
+                    ":END_ID": entity,
+                    ":TYPE": generate_edge_type(entity_type),
+                    "source:string[]": source,
+                    "raw_texts:string[]": raw_text,
+                    "columns:string[]": column_name,
+                    "file_id:string[]": file_id,
+                }
+                omics_scope = entity_omics_scope.get(col)
+                if (omics_scope is not None
+                        and entity_type in GENE_ENTITY_TYPES):
+                    edge[OMICS_SCOPE_EDGE_ATTRIBUTE] = omics_scope.value
+                edge_set.update_edges(edge)
     return node_set, edge_set
 
 
@@ -409,6 +433,181 @@ def quality_check_groundings(qc_method: str, table: TabularDataset, **kwargs) ->
     selector.execute(table, verbose=True)
 
 
+def classify_column_omics_scopes(
+        table: TabularDataset, file_id: str,
+        omics_scope_classifier: OmicsScopeClassifier
+) -> dict[str, ScopeDecision]:
+    """Label the selected gene columns of a table with their omics scope.
+
+    The classifier builds the columns' contexts (a portal classifier adds the
+    portal and the file's assay metadata from its manifest), then sets
+    ``table.entity_omics_scope``, which ``extract_df_graph`` writes onto gene
+    edges.
+
+    Parameters
+    ----------
+    table :
+        The grounded table, after column selection.
+    file_id :
+        The id of the file the table came from.
+    omics_scope_classifier :
+        The omics scope classifier, typically the portal's.
+
+    Returns
+    -------
+    :
+        Column -> ScopeDecision for the gene columns.
+    """
+    contexts = omics_scope_classifier.contexts(table, file_id)
+    return omics_scope_classifier.execute(table, contexts)
+
+
+def _file_ids(item: dict) -> set:
+    """The non-empty file ids of an edge."""
+    return {f for f in (item.get("file_id:string[]") or ()) if f not in ("", None)}
+
+
+def stored_count(item: dict, attribute: str) -> int | None:
+    """A stored evidence count as an int, or None if unset.
+
+    Fresh builds hold ints; a graph reloaded from TSV may hold ints, floats or
+    strings, or "" for unset.
+    """
+    val = item.get(attribute, "")
+    if val in ("", None):
+        return None
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return None
+
+
+def file_count(edge: dict) -> int:
+    """The number of distinct files behind an edge.
+
+    The stored ``FILE_COUNT_EDGE_ATTRIBUTE`` if set, else the size of its file id
+    set. Prefer the stored count: after a write/reload the set holds at most 20 ids.
+    """
+    stored = stored_count(edge, FILE_COUNT_EDGE_ATTRIBUTE)
+    return stored if stored is not None else len(_file_ids(edge))
+
+
+def add_evidence_counts(node_set: NodeSet, edge_set: EdgeSet) -> tuple[NodeSet, EdgeSet]:
+    """Record how many distinct source files back each edge and each entity.
+
+    Edges with file ids get ``FILE_COUNT_EDGE_ATTRIBUTE`` = their number of distinct
+    file ids. Each node that file-bearing edges point to gets
+    ``FILE_COUNT_NODE_ATTRIBUTE`` = the number of distinct files over all of them
+    (a file shared by two groups, e.g. a GDC clinical supplement, counts once).
+
+    Call it while the full file id sets are in memory, i.e. before the graph is
+    written and reloaded: ``write_edge_set`` keeps at most 20 ids per edge. A stored
+    count is never lowered (the new value is max(stored, counted)), so calling it
+    again, or on a reloaded checkpoint whose sets were truncated, keeps true counts.
+    Edges without file ids, and nodes without file-bearing edges, are left as is.
+
+    Parameters
+    ----------
+    node_set :
+        Nodes; entity nodes get ``FILE_COUNT_NODE_ATTRIBUTE``.
+    edge_set :
+        Edges; file-bearing edges get ``FILE_COUNT_EDGE_ATTRIBUTE``.
+
+    Returns
+    -------
+    :
+        The updated node and edge sets.
+    """
+    node_files = defaultdict(set)
+    node_floor = defaultdict(int)  # Largest single-edge count per node: a lower bound
+    for edge in edge_set.edges.values():
+        files = _file_ids(edge)
+        if not files:
+            continue
+        stored = stored_count(edge, FILE_COUNT_EDGE_ATTRIBUTE) or 0
+        edge[FILE_COUNT_EDGE_ATTRIBUTE] = max(stored, len(files))
+        tail = edge[":END_ID"]
+        node_files[tail] |= files
+        node_floor[tail] = max(node_floor[tail], edge[FILE_COUNT_EDGE_ATTRIBUTE])
+    for curie, files in node_files.items():
+        node = node_set.nodes.get(curie)
+        if node is None:
+            continue
+        stored = stored_count(node, FILE_COUNT_NODE_ATTRIBUTE) or 0
+        node[FILE_COUNT_NODE_ATTRIBUTE] = max(stored, len(files), node_floor[curie])
+    return node_set, edge_set
+
+
+def add_edges_tf_idf(
+    node_set: NodeSet, edge_set: EdgeSet, scoped: bool = False
+) -> tuple[NodeSet, EdgeSet]:
+    """Score experimental group -> entity edges by TF-IDF and their entities by IDF.
+
+    Each group is a document and each entity a term. An edge's term count is
+    the number of files the entity was found in (``file_count``: the stored
+    ``FILE_COUNT_EDGE_ATTRIBUTE``, so not capped by the 20-item write limit), TF divides it by the group's total, and IDF is log2 of the number of groups
+    over the number of groups linked to the entity. Experimental edges are
+    ``biolink:related_to`` edges from tabular data.
+
+    Parameters
+    ----------
+    node_set :
+        Nodes; entity nodes get ``IDF_NODE_ATTRIBUTE`` (or the scoped one).
+    edge_set :
+        Edges; experimental edges get ``TFIDF_EDGE_ATTRIBUTE`` (or the scoped one).
+    scoped :
+        If True, only count the scoped subset: reported gene edges and
+        unscoped (non-gene) edges, dropping targeted / genome-wide-only ones.
+
+    Returns
+    -------
+    :
+        The updated node and edge sets. Previous scores are cleared first.
+    """
+
+    def is_experimental(edge) -> bool:
+        return ("tabular_data" in edge.get("source:string[]")
+                and edge.get(":TYPE") == GROUP_ENTITY_BIOLINK_PREDICATE)
+
+    def is_out_of_scope(edge) -> bool:
+        scopes = {s for s in edge.get(OMICS_SCOPE_EDGE_ATTRIBUTE) if s not in ("", None)}
+        return bool(scopes) and "reported" not in scopes
+
+    def is_skipped(edge) -> bool:
+        return not is_experimental(edge) or (scoped and is_out_of_scope(edge))
+
+    edge_attr = TFIDF_SCOPED_EDGE_ATTRIBUTE if scoped else TFIDF_EDGE_ATTRIBUTE
+    node_attr = IDF_SCOPED_NODE_ATTRIBUTE if scoped else IDF_NODE_ATTRIBUTE
+
+    # Document length per group and document frequency per entity
+    doc_len, doc_freq = defaultdict(int), defaultdict(int)
+    for edge in edge_set.edges.values():
+        if is_skipped(edge):
+            continue
+        doc_len[edge[":START_ID"]] += file_count(edge)
+        doc_freq[edge[":END_ID"]] += 1
+
+    # Clear previous scores, including on edges no longer counted
+    for edge in edge_set.edges.values():
+        edge[edge_attr] = ""
+    for node in node_set.nodes.values():
+        node[node_attr] = ""
+
+    n_docs = len(doc_len)
+    for edge in edge_set.edges.values():
+        if is_skipped(edge):
+            continue
+        tail = edge[":END_ID"]
+        idf = float(log2(n_docs / doc_freq[tail]))
+        node = node_set.nodes.get(tail)
+        if node is not None:
+            node[node_attr] = idf
+        if doc_len[edge[":START_ID"]]:
+            edge[edge_attr] = file_count(edge) / doc_len[edge[":START_ID"]] * idf
+
+    return node_set, edge_set
+
+
 def get_tabular_data(
     group_identifiers: list,
     node_set: NodeSet,
@@ -416,6 +615,8 @@ def get_tabular_data(
     tabular_iterator: Iterator,
     write_reports: bool = True,
     quality_check_method: str|None = "heuristic",
+    omics_scope_classifier: OmicsScopeClassifier | None = None,
+    checkpoint_path: str | None = RESOURCE_PATH,
     **kwargs,
 ) -> list[pandas.DataFrame]:
     """Process tabular files from multiple groups and build a knowledge graph.
@@ -424,6 +625,45 @@ def get_tabular_data(
     Excel) that `tabular_iterator` yields for each group, extracts biomedical
     entities through text grounding with Gilda, and constructs a knowledge
     graph. Supports multi-sheet Excel files and various CSV/TSV dialects.
+
+    Omics scope labelling (optional): with an `omics_scope_classifier`, each
+    selected gene column is labelled reported / targeted / genome-wide after
+    column selection, and the label is written to gene edges as
+    ``omics_scope:string[]``. Pass the portal's classifier (e.g.
+    ``NciProteomicCommonsOmicsScopeClassifier(fallback="count")``)
+    so its assay rules and file metadata apply. Nothing is dropped; without a classifier,
+    behaviour is unchanged.
+
+    Parameters
+    ----------
+    group_identifiers :
+        The groups (e.g. studies or cases) to process.
+    node_set :
+        The node set to add entities to.
+    edge_set :
+        The edge set to add group -> entity edges to.
+    tabular_iterator :
+        Yields (group identifier, file paths, file ids) per group.
+    write_reports :
+        If True, write the file and column reports to ``REPORT_PATH``.
+    quality_check_method :
+        The column selection method (``heuristic``, ``llm_schema_match`` or
+        ``hierarchical_selector``).
+    omics_scope_classifier :
+        The omics scope classifier. If not given, no scopes are labelled.
+    checkpoint_path :
+        Directory the graph is checkpointed to after each group, or None for no
+        checkpoints. Pass the caller's own graph directory: the default is the
+        shared ``RESOURCE_PATH`` (the NF Data Portal graph, which
+        ``assemble_nf_kg.py`` resumes from), so another portal's build left on the
+        default overwrites that graph.
+    kwargs :
+        Passed to the column selector.
+
+    Returns
+    -------
+    :
+        The file report and the column report.
     """
     logger.info(f"Adding tabular experimental data for {len(group_identifiers)} groups")
     files_read = []
@@ -460,6 +700,13 @@ def get_tabular_data(
                         qc_method=quality_check_method, table=tabular_dataset, **kwargs
                     )
                     t2 = time.perf_counter()
+                    omics_scope_decisions = (
+                        classify_column_omics_scopes(
+                            tabular_dataset, file_id, omics_scope_classifier)
+                        if omics_scope_classifier is not None
+                        else {}
+                    )
+                    t_scope = time.perf_counter()
                     node_set, edge_set = extract_df_graph(
                         tabular_dataset,
                         group_identifier,
@@ -470,23 +717,48 @@ def get_tabular_data(
                     t3 = time.perf_counter()
                     TIMER.record("tabular.grounding", t1 - t0)
                     TIMER.record("tabular.column_selection", t2 - t1)
-                    TIMER.record("tabular.extract", t3 - t2)
+                    if omics_scope_classifier is not None:
+                        TIMER.record("tabular.omics_scope", t_scope - t2)
+                    TIMER.record("tabular.extract", t3 - t_scope)
                     read_state["grounding_seconds"] = round(t1 - t0, 4)
                     read_state["column_selection_seconds"] = round(t2 - t1, 4)
-                    read_state["extract_seconds"] = round(t3 - t2, 4)
+                    read_state["extract_seconds"] = round(t3 - t_scope, 4)
                     for col in tabular_dataset.entity_columns:
-                        cols_read.append(
-                            {
-                                "group_identifier": group_identifier,
-                                "file_id": file_id,
-                                "file_path": fp,
-                                "sheet": read_state["sheet"],
-                                "col": col,
-                            }
-                        )
+                        col_row = {
+                            "group_identifier": group_identifier,
+                            "file_id": file_id,
+                            "file_path": fp,
+                            "sheet": read_state["sheet"],
+                            "col": col,
+                        }
+                        if omics_scope_classifier is not None:
+                            d = omics_scope_decisions.get(col)
+                            col_row["omics_scope"] = (d.scope.value if d
+                                                      else None)
+                            col_row["omics_scope_method"] = (d.method if d
+                                                             else None)
+                            col_row["omics_scope_reason"] = (d.reason if d
+                                                             else None)
+                        cols_read.append(col_row)
+
+        # Evidence counts before every checkpoint, so a run resumed from one keeps
+        # true counts rather than recounting the 20 file ids written per edge
+        with TIMER.stage("tabular.evidence_counts"):
+            node_set, edge_set = add_evidence_counts(node_set=node_set, edge_set=edge_set)
         # Checkpoint the graph after each group (timed separately: it's I/O, not processing)
-        with TIMER.stage("tabular.checkpoint_write"):
-            write_graph(node_set=node_set, edge_set=edge_set)
+        if checkpoint_path is not None:
+            with TIMER.stage("tabular.checkpoint_write"):
+                write_graph(node_set=node_set, edge_set=edge_set,
+                            resource_path=checkpoint_path)
+
+    # Evidence counts (already set at each checkpoint; repeated so a run with no groups
+    # still has them); TF-IDF below reads them
+    node_set, edge_set = add_evidence_counts(node_set=node_set, edge_set=edge_set)
+    # Score experimental edges by TF-IDF (and over the scoped subset if classified)
+    node_set, edge_set = add_edges_tf_idf(node_set=node_set, edge_set=edge_set)
+    if omics_scope_classifier is not None:
+        node_set, edge_set = add_edges_tf_idf(node_set=node_set, edge_set=edge_set, scoped=True)
+
     files_df = pandas.DataFrame(data=files_read)
     cols_df = pandas.DataFrame(data=cols_read)
     if write_reports:

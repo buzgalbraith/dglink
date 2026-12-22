@@ -7,3 +7,4 @@ from .utils import (
     download_tabular_files,
     get_tabular_iterator,
 )
+from .nci_proteomic_data_commons_omics_scope_classifier import NciProteomicCommonsOmicsScopeClassifier
