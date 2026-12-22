@@ -8,11 +8,11 @@ from dglink import NodeSet, EdgeSet, get_projects, write_graph, load_graph
 from dglink.core.tabular_data import get_tabular_data
 from dglink.core.omics_scope_classifiers import LLMScopeClassifier
 from dglink.portals.nf_data_portal import (
-    get_tabular_iterator, get_wikis, get_publications, get_tools, get_meta, get_fastq_metadata,
+    get_tabular_iterator, get_wikis, get_metadata_tables, get_publications, get_tools, get_meta, get_fastq_metadata,
     NfDataPortalOmicsScopeClassifier, cache_file_annotations,
 )
 from dglink.portals.nf_data_portal.constants import NODE_ATTRIBUTES, EDGE_ATTRIBUTES, NF_STUDIES_BASE_URL, NF_LABEL_TO_BIOLINK
-from dglink.portals.nf_data_portal.utils import get_all_nf_studies
+from dglink.portals.nf_data_portal.utils import get_all_nf_studies, save_nf_studies_snapshot
 from dglink.core.timing import TIMER
 from dglink.core.constants import REPORT_PATH
 
@@ -27,6 +27,9 @@ LLM_PROVIDER = "anthropic"
 LLM_MODEL = "global.anthropic.claude-haiku-5-5"
 # QC_METHOD = None
 
+
+RESOURCE_PATH = "nf_graph"  # Where the assembled GC graph is written
+
 # RESUME_FROM_TABULAR: load the graph checkpointed after the tabular stage
 # (dglink/resources/graph/{nodes,edges}.tsv) and skip the projects + tabular stages,
 # so the LLM column selection is not redone.
@@ -38,6 +41,9 @@ RESUME_FROM_TABULAR = True
 OMICS_SCOPE_FALLBACK = "count"
 # RUN_FASTQ: FASTQ metadata stage is muted for now (the 2026-11-13 full run died here or in wikis).
 RUN_FASTQ = False
+# REFRESH_WALKS: redo stale folder walks before listing files (slow; can add files and
+# downloads). False builds on the files view + cached walks as they are.
+REFRESH_WALKS = False
 
 if __name__ == "__main__":
     if RESUME_FROM_TABULAR:
@@ -59,28 +65,7 @@ if __name__ == "__main__":
     print("getting studies and all that...")
     with TIMER.stage("api.list_studies"):
         project_ids = get_all_nf_studies()
-    # project_ids = [
-    #     'syn11374354', 
-    #     # 'syn25881328',
-    # # "syn2343195",  # Large project
-    # # "syn5562324",  # Small project
-    # # "syn27761862",  # Small project
-    # # "syn4939874",  # Large project
-    # # "syn4939876",  # Locked
-    # # "syn4939906",  # Small
-    # # "syn4939916",  # Locked
-    # # "syn7217928",  # Large
-    # # "syn8016635",  # Small
-    # # "syn11638893",  # Locked
-    # # "syn11817821",  # Large
-    # # "syn21641813",  # Locked
-    # # "syn21642027",  # Locked
-    # # "syn21650493",  # Large
-    # # "syn21984813",  # Large
-    # # "syn23639889",  # Locked
-    # # "syn51133914",  # Locked
-    # # "syn52740594",  # Large
-    # ]
+        # project_ids = ['syn2343195']  # single-study test build
     if not RESUME_FROM_TABULAR:
         # Add projects to KG as nodes
         with TIMER.stage("projects"):
@@ -99,7 +84,7 @@ if __name__ == "__main__":
         # "crawl_file_listing" and "download"); "tabular" is processing only.
         with TIMER.stage("tabular.fetch_files"):
             # A list, so the file ids can also be used for the annotation cache
-            tabular_groups = list(get_tabular_iterator(project_list=project_ids))
+            tabular_groups = list(get_tabular_iterator(project_list=project_ids, refresh_walks=REFRESH_WALKS))
         omics_scope_classifier = None
         if OMICS_SCOPE_FALLBACK:
             # The rules read the files' Synapse annotations from a local cache;
@@ -136,6 +121,14 @@ if __name__ == "__main__":
             project_ids=project_ids,
             write_set=True,
         )
+    # Load in the projects' Synapse metadata tables
+    with TIMER.stage("metadata_tables"):
+        node_set, edge_set = get_metadata_tables(
+            node_set=node_set,
+            edge_set=edge_set,
+            project_ids=project_ids,
+            write_set=True,
+        )
     # Load in publications
     with TIMER.stage("publications"):
         node_set, edge_set = get_publications(
@@ -156,7 +149,9 @@ if __name__ == "__main__":
         )
     # Write the graph
     with TIMER.stage("write_graph"):
-        write_graph(node_set=node_set, edge_set=edge_set)
+        write_graph(node_set=node_set, edge_set=edge_set, resource_path=RESOURCE_PATH)
+        # Keep the studies table this build used next to the graph (benchmark gold uses it)
+        save_nf_studies_snapshot(RESOURCE_PATH)
     TIMER.print_summary()
     # A resumed run has no tabular timings, so don't let it pass as the full-run report
     timing_name = "timing_nf_resume.json" if RESUME_FROM_TABULAR else "timing_nf.json"
