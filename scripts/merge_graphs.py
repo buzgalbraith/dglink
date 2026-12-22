@@ -16,6 +16,10 @@ time:
     portal mapping even after the multivalued ``file_id`` sets are unioned
     together.
 
+  * a shared node's evidence count (``n_files:int``) is the SUM of the portals'
+    counts: each portal counts its own distinct files, and the prefixed file ids
+    never repeat across portals.
+
 Shared nodes/edges merge with the NodeSet/EdgeSet set-union semantics
 (``update_nodes`` / ``update_edges`` union the ``string[]`` columns). Scalar
 attributes are first-writer-wins, so graphs are folded in the order given,
@@ -30,12 +34,18 @@ Usage:
 import logging
 
 from dglink import NodeSet, EdgeSet, load_graph, write_graph
+from dglink.core.constants import FILE_COUNT_NODE_ATTRIBUTE
+from dglink.core.tabular_data import stored_count
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 PORTAL_ATTR = "portal:string[]"
 FILE_ID_ATTR = "file_id:string[]"
+# Node evidence counts are summed across portals rather than first-writer-wins: each
+# portal counts its own distinct files and file ids never repeat across portals, so
+# the sum is the merged node's true count. (Edges are never shared across portals.)
+NODE_COUNT_ATTR = FILE_COUNT_NODE_ATTRIBUTE
 
 
 def _ordered_union(attribute_lists: list) -> list:
@@ -128,13 +138,21 @@ def merge_graphs(inputs: dict, output_path: str = "merged_graph", write: bool = 
     for portal, nodes, edges in loaded:
         for node_id, rep in nodes.nodes.items():
             rep = _tag_provenance(rep, portal)
+            summed = None
             if node_id in merged_nodes.nodes:
+                existing = merged_nodes.nodes[node_id]
                 _log_scalar_conflicts(
-                    merged_nodes.nodes[node_id], rep, node_id, node_scalars, "node"
+                    existing, rep, node_id,
+                    [a for a in node_scalars if a != NODE_COUNT_ATTR], "node",
                 )
+                counts = [stored_count(x, NODE_COUNT_ATTR) for x in (existing, rep)]
+                if any(c is not None for c in counts):
+                    summed = sum(c or 0 for c in counts)
             # Always update (never skip on collision) so provenance -- portal,
             # source, file_id -- set-unions across every graph that has this id
             merged_nodes.update_nodes(rep, node_id)
+            if summed is not None:
+                merged_nodes.nodes[node_id][NODE_COUNT_ATTR] = summed
 
         for edge_id, rep in edges.edges.items():
             rep = _tag_provenance(rep, portal)

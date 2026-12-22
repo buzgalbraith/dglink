@@ -5,3 +5,4 @@ from .tools import get_tools
 from .wiki import get_wikis
 from .fastq import get_fastq_metadata
 from .utils import get_tabular_iterator, get_all_nf_studies
+from .nf_data_portal_omics_scope_classifier import NfDataPortalOmicsScopeClassifier, cache_file_annotations

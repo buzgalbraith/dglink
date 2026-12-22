@@ -52,6 +52,9 @@ class TabularDataset:
         self.biolink_entity_types = (
             False  # Initialized as false, but set as true if table grounded with this
         )
+        # Column -> Scope for gene columns, set by an OmicsScopeClassifier
+        # (empty if unscoped)
+        self.entity_omics_scope: dict = {}
         self._rng = default_rng(seed=self.seed)
         self._priority_weights: dict[Any, float] | None = None
         self._table_frequencies: dict[Any, float] | None = None

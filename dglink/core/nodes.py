@@ -11,6 +11,30 @@ def _is_empty(val) -> bool:
     return str(val).replace('"', "").replace("'", "").strip() in ("", "None")
 
 
+def _records_to_dataframe(records, attributes: list, max_items: int | None = 20) -> pl.DataFrame:
+    """Node or edge records as a DataFrame with one column per attribute.
+
+    ``string[]`` attributes become list[str] columns (items cleaned as when
+    written, empty items dropped, sorted, at most `max_items`; None keeps all),
+    others String columns. Values are cleaned with ``clean_tsv_text``; a record
+    missing an attribute gets "" (or an empty list).
+    """
+    columns = {}
+    for col in attributes:
+        if ":string[]" in col:
+            vals = []
+            for r in records:
+                v = r.get(col, "")
+                items = sorted({clean_tsv_text(x, array_item=True)
+                                for x in (v if isinstance(v, (set, list, tuple)) else [v])} - {""})
+                vals.append(items[:max_items] if max_items is not None else items)
+            columns[col] = pl.Series(col, vals, dtype=pl.List(pl.String))
+        else:
+            vals = [clean_tsv_text(None if (v := r.get(col, "")) == "None" else v) for r in records]
+            columns[col] = pl.Series(col, vals, dtype=pl.String)
+    return pl.DataFrame(columns)
+
+
 class Node:
     def __init__(self, attribute_names: list, attributes: dict = None):
         if attribute_names is not None:
@@ -147,7 +171,9 @@ class NodeSet:
                 for col in self.attributes:
                     val = self.nodes[curie][col]
                     if type(val) == set:
-                        # Sort for deterministic output, then take max of 20
+                        # Sort for deterministic output, then take max of 20. For
+                        # file_id the true count is kept in n_files:int (see
+                        # dglink.core.tabular_data.add_evidence_counts)
                         val = sorted(val, key=str)[:20]
                         items = (clean_tsv_text(v, array_item=True) for v in val)
                         joined = ";".join(
@@ -161,6 +187,13 @@ class NodeSet:
                     write_str += f"{val}" + "\t"
                 write_str = write_str.replace('""', "")
                 f.write(write_str[:-1] + "\n")
+
+    def to_dataframe(self, max_items: int | None = 20) -> pl.DataFrame:
+        """Nodes as a DataFrame; ``string[]`` attributes become list[str] columns.
+
+        `max_items` caps each list as ``write_node_set`` does (None keeps all).
+        """
+        return _records_to_dataframe(self.nodes.values(), self.attributes, max_items)
 
     def pascalify_nodes(self):
         # Prevent being called twice in case already done

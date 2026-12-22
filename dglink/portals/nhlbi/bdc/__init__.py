@@ -9,3 +9,4 @@ from .utils import (
     download_tabular_files,
     get_tabular_iterator
 )
+from .nhlbi_biodata_catalyst_omics_scope_classifier import NhlbiBioDataCatalystOmicsScopeClassifier

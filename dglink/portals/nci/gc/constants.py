@@ -1,4 +1,5 @@
 import os
+from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, TABULAR_EDGE_ATTRIBUTES
 
 # Module store info
 home_dir: str = os.getenv("HOME") or "/"
@@ -7,6 +8,8 @@ NCI_GC_CACHE_DIR = os.path.join(
     ".data",
     "nci_general_commons",
 )
+# Study -> file manifest (file names and formats; no assay metadata)
+GC_MANIFEST_PATH = os.path.join(NCI_GC_CACHE_DIR, "study_to_files.tsv")
 # API endpoints
 NCI_GQL_ENDPOINT = "https://general.datacommons.cancer.gov/v1/graphql/"
 NCI_GEN3_ENDPOINT = "https://nci-crdc.datacommons.io"
@@ -16,14 +19,7 @@ NCI_TABULAR_FILE_TYPES = ["CSV", "XLS", "XLSX", "ODS", "TXT"]
 
 
 NODE_ATTRIBUTES = [
-    # Core fields - all nodes should have ths other fields are optional
-    "curie:ID",
-    ":LABEL",
-    "name",
-    "iri",
-    "grounded:boolean",  # True if name/curie came from ontology grounding, false if raw text
-    "source:string[]",
-    "raw_label",  # Holds original label in case we use pascalify to make node labels look nice
+    *CORE_NODE_ATTRIBUTES,
     # Program fields
     "program_description",
     "num_participants",
@@ -52,17 +48,10 @@ NODE_ATTRIBUTES = [
     "last_known_disease_status",
     "days_to_last_followup",
     "days_to_last_known_disease_status",
-    # NB: tabular provenance (raw_texts / columns / file_id) is NOT a node attribute —
-    # it rides on the group -> entity edge (see EDGE_ATTRIBUTES) so it stays unambiguous
-    # once portals are merged onto a shared entity node.
+    # NB: tabular provenance is NOT a node attribute, see TABULAR_EDGE_ATTRIBUTES
 ]
 EDGE_ATTRIBUTES = [
-    # Core fields - all edges should have ths other fields are optional
-    ":START_ID",
-    ":END_ID",
-    ":TYPE",
-    "source:string[]",
-    "raw_type",
+    *CORE_EDGE_ATTRIBUTES,
     # Investigator -> study
     "role",
     # Diagnosis-event qualifiers carried on the participant/study -> disease edge
@@ -83,11 +72,7 @@ EDGE_ATTRIBUTES = [
     "days_to_recurrence",
     "study_diagnosis_id",
     "crdc_id",
-    # Tabular provenance — which file / column / raw text an extracted entity was
-    # found in (moved here from the node so it stays per-portal after merge)
-    "raw_texts:string[]",
-    "columns:string[]",
-    "file_id:string[]",
+    *TABULAR_EDGE_ATTRIBUTES,
 ]
 
 # --- Biolink mapping ------------------------------------------------------

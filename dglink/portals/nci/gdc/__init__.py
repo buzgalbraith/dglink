@@ -1,2 +1,3 @@
 from .constants import NODE_ATTRIBUTES, EDGE_ATTRIBUTES
 from .utils import get_case_hierarchy, download_tabular_files
+from .nci_genomic_data_commons_omics_scope_classifier import NciGenomicCommonsOmicsScopeClassifier
