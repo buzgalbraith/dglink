@@ -9,6 +9,13 @@ Each (method, model) pair is saved to its own run file under
 every table, so an interrupted run resumes where it stopped, and adding a new
 model never re-runs or overwrites the old ones. The summary merges every run
 file for the benchmark.
+
+Uncertainty: the bootstrap resamples whole tables (fp, sheet) by default, because
+columns of one table share format and context and are not independent
+(`--resample study` clusters by group_identifier instead, `column` not at all). Every
+method is scored on the same resamples, so the summary also reports paired
+differences between methods (`*_paired.tsv`): a difference whose CI excludes 0
+separates the two methods even when their own CIs overlap.
 """
 
 import argparse
@@ -17,6 +24,7 @@ import inspect
 import logging
 import os
 from collections.abc import Callable, Iterator
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +42,9 @@ DEFAULT_MODELS = ["openai:gpt-5-mini"]
 KEYS = ["fp", "sheet", "column"]
 VOTE_SUFFIX = "__vote"
 METRICS = ["accuracy", "precision", "recall", "f1_score"]
+# Bootstrap unit -> the columns that identify one cluster (None: single benchmark columns)
+RESAMPLE_UNITS = {"table": ["fp", "sheet"], "study": ["group_identifier"], "column": None}
+TOL = 1e-9  # float noise: a CI bound this close to 0 counts as touching it
 
 
 # CLI
@@ -57,6 +68,12 @@ def parse_args(description: str) -> argparse.Namespace:
     )
     parser.add_argument("--n-boot", type=int, default=2000, help="Bootstrap resamples for the CIs.")
     parser.add_argument("--seed", type=int, default=0, help="Bootstrap seed.")
+    parser.add_argument(
+        "--resample",
+        choices=RESAMPLE_UNITS,
+        default="table",
+        help="Bootstrap unit: whole tables (fp, sheet; default), whole studies (group_identifier), or single columns.",
+    )
     parser.add_argument(
         "--summary-only",
         action="store_true",
@@ -208,26 +225,77 @@ def _metrics(pred: np.ndarray, gold: np.ndarray) -> dict[str, float]:
     }
 
 
-def evaluate(pred: np.ndarray, gold: np.ndarray, n_boot: int, rng: np.random.Generator) -> dict[str, float]:
-    """Point estimates plus 95% percentile bootstrap CIs (columns resampled with replacement)."""
+def bootstrap_indices(
+    evaluated: pl.DataFrame, n_boot: int, rng: np.random.Generator, resample: str = "table"
+) -> list[np.ndarray]:
+    """Row indices of `n_boot` bootstrap resamples, drawn once and shared by every method.
+
+    `table` and `study` draw whole clusters with replacement (as many as the
+    benchmark has) and keep all their columns; `column` draws single columns.
+    """
+    if resample not in RESAMPLE_UNITS:
+        raise ValueError(f"resample must be one of {list(RESAMPLE_UNITS)}, got {resample!r}")
+    n = len(evaluated)
+    keys = RESAMPLE_UNITS[resample]
+    if keys is None:
+        return [rng.integers(0, n, n) for _ in range(n_boot)]
+    cluster = evaluated.select(pl.struct(keys).rank("dense") - 1).to_series().to_numpy()
+    members = [np.flatnonzero(cluster == c) for c in range(cluster.max() + 1)]
+    return [np.concatenate([members[t] for t in rng.integers(0, len(members), len(members))]) for _ in range(n_boot)]
+
+
+def _interval(values: list[float]) -> tuple[float, float]:
+    return float(np.nanpercentile(values, 2.5)), float(np.nanpercentile(values, 97.5))
+
+
+def evaluate(pred: np.ndarray, gold: np.ndarray, boot_idx: list[np.ndarray]) -> dict[str, float]:
+    """Point estimates plus 95% percentile bootstrap CIs over the given resamples."""
     point = _metrics(pred, gold)
-    n = len(gold)
     boots = {m: [] for m in METRICS}
-    for _ in range(n_boot):
-        idx = rng.integers(0, n, n)
+    for idx in boot_idx:
         for m, v in _metrics(pred[idx], gold[idx]).items():
             boots[m].append(v)
-    out: dict[str, float] = {"n": n}
+    out: dict[str, float] = {"n": len(gold)}
     for m in METRICS:
         out[m] = point[m]
-        out[f"{m}_lo"] = float(np.nanpercentile(boots[m], 2.5))
-        out[f"{m}_hi"] = float(np.nanpercentile(boots[m], 97.5))
+        out[f"{m}_lo"], out[f"{m}_hi"] = _interval(boots[m])
     return out
+
+
+def paired_differences(preds: dict[str, np.ndarray], gold: np.ndarray, boot_idx: list[np.ndarray]) -> pl.DataFrame:
+    """Metric of method A minus method B for every pair, with a paired bootstrap CI.
+
+    Both methods are scored on the same resample each time, so the CI reflects
+    how consistently A beats B on the same columns. `p_boot` is the two-sided
+    bootstrap p-value: twice the share of resamples on the smaller side of 0.
+    """
+    per_boot = {name: [_metrics(p[idx], gold[idx]) for idx in boot_idx] for name, p in preds.items()}
+    point = {name: _metrics(p, gold) for name, p in preds.items()}
+    rows = []
+    for a, b in combinations(preds, 2):
+        for m in METRICS:
+            diffs = np.array([ra[m] - rb[m] for ra, rb in zip(per_boot[a], per_boot[b])])
+            diffs = diffs[~np.isnan(diffs)]
+            lo, hi = _interval(diffs) if len(diffs) else (np.nan, np.nan)
+            p = min(1.0, 2 * min(np.mean(diffs <= 0), np.mean(diffs >= 0))) if len(diffs) else np.nan
+            rows.append(
+                {
+                    "method_a": a,
+                    "method_b": b,
+                    "metric": m,
+                    "diff": point[a][m] - point[b][m],
+                    "diff_lo": lo,
+                    "diff_hi": hi,
+                    "p_boot": float(p),
+                    "excludes_zero": bool(lo > TOL or hi < -TOL),
+                }
+            )
+    return pl.from_dicts(rows) if rows else pl.DataFrame()
 
 
 def load_runs(benchmark: pl.DataFrame, benchmark_path: str, prefixes: tuple[str, ...]) -> pl.DataFrame:
     """Join the benchmark with the votes of every saved run whose file name starts with one of `prefixes`."""
-    merged = benchmark.select(KEYS + ["is_entity_col"])
+    merged = benchmark.select(KEYS + ["group_identifier", "is_entity_col"])
     paths = sorted(p for p in runs_dir(benchmark_path).glob("*.tsv") if p.name.startswith(prefixes))
     paths = [p for p in paths if not p.stem.endswith(("_summary", "_votes"))]
     for path in paths:
@@ -246,25 +314,35 @@ def summarize(
     out_path: Path,
     n_boot: int,
     seed: int,
+    resample: str = "table",
 ) -> pl.DataFrame:
-    """Score every `*__vote` column against `is_entity_col`. Only fully-run methods are scored."""
+    """Score every `*__vote` column against `is_entity_col`. Only fully-run methods are scored.
+
+    Writes the summary, the merged votes, and the paired differences between
+    methods (`<summary stem>_paired.tsv`). All of them use the same resamples.
+    """
     rng = np.random.default_rng(seed)
     gold_all = evaluated["is_entity_col"].to_numpy().astype(bool)
-    rows = []
+    boot_idx = bootstrap_indices(evaluated, n_boot, rng, resample)
+    preds: dict[str, np.ndarray] = {}
     for col in [c for c in evaluated.columns if c.endswith(VOTE_SUFFIX)]:
         vote = evaluated[col]
         if vote.null_count():
             logger.warning(f"{col}: {vote.null_count()}/{len(vote)} columns not run yet, skipping")
             continue
-        rows.append(
-            {
-                "method_name": col.removesuffix(VOTE_SUFFIX),
-                **evaluate(vote.to_numpy().astype(bool), gold_all, n_boot, rng),
-            }
-        )
+        preds[col.removesuffix(VOTE_SUFFIX)] = vote.to_numpy().astype(bool)
+    rows = [
+        {"method_name": name, "resample": resample, **evaluate(pred, gold_all, boot_idx)}
+        for name, pred in preds.items()
+    ]
     summary = pl.from_dicts(rows) if rows else pl.DataFrame()
     if rows:
         summary.write_csv(out_path, separator="\t")
         evaluated.write_csv(out_path.with_name(out_path.stem.replace("summary", "votes") + ".tsv"), separator="\t")
+        paired = paired_differences(preds, gold_all, boot_idx)
+        if not paired.is_empty():
+            paired_path = out_path.with_name(out_path.stem + "_paired.tsv")
+            paired.write_csv(paired_path, separator="\t")
+            logger.info(f"Wrote {paired_path}")
         logger.info(f"Wrote {out_path}")
     return summary
