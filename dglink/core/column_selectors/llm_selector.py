@@ -6,7 +6,7 @@ Each column is classified against a schema of entity types.
 from .column_selector import ColumnSelector
 from .schemas import BiologicalEntity
 from dglink.core.tabular_dataset import TabularDataset
-from dglink.core.llm_clients import OllamaClient, OpenAIClient, LLMClient, BedrockClient
+from dglink.core.llm_clients import OllamaClient, OpenAIClient, LLMClient, BedrockClient, GlideClient
 from pydantic import BaseModel
 from typing import Type
 from pandas import DataFrame
@@ -28,6 +28,8 @@ def make_llm_client(provider: str, model: str) -> LLMClient:
         # "anthropic" is an alias: Claude is only used through Bedrock. Kept so
         # existing configs and saved benchmark runs (llm[anthropic:...]) still match
         return BedrockClient(model=model)
+    elif provider == 'glide':
+        return GlideClient(model = model)
     raise ValueError(f"{provider} is not a recognized model provider.")
 
 
