@@ -43,9 +43,10 @@ if __name__ == "__main__":
         appended = False
         while not appended and len(fps) > 0:
             fp = fps.popleft()
-            dfs, read_states = load_file(group_identifier=group_id, fp=fp)
-            for df, read_state in zip(dfs, read_states):
-                if df is not None:
+            for sheet in load_file(fp):
+                # Skip unreadable files (error strings) and sheets whose header was not parsed
+                if not isinstance(sheet, str) and sheet.reason != "unnamed_columns":
+                    df, read_state = sheet.table, {"sheet": sheet.sheet_name}
                     if len(df.columns) < 1:
                         continue
                     else:

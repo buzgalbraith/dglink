@@ -31,11 +31,15 @@ if __name__ == "__main__":
     )
     records = []
     for fp, group_id in tqdm.tqdm(selected_fps.iter_rows(), total=benchmark_tables):
-        dfs, read_states = load_file(group_identifier=group_id, fp=fp)
+        # Readable sheets only (load_file returns an error string for an unreadable file)
+        sheets = [s for s in load_file(fp)
+                  if not isinstance(s, str) and s.reason != "unnamed_columns"]
+        if not sheets:
+            continue
         # Sample just one sheet
-        sheet_number = rng.integers(low=0, high=len(dfs), size=1)[0]
-        df = dfs[sheet_number]
-        read_state = read_states[sheet_number]
+        sheet_number = rng.integers(low=0, high=len(sheets), size=1)[0]
+        df = sheets[sheet_number].table
+        read_state = {"sheet": sheets[sheet_number].sheet_name}
         # Continue if read data frame is empty
         if len(df.columns) < 1:
             continue

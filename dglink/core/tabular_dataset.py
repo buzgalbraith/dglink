@@ -2,7 +2,8 @@
 Class for holding a tabular dataset and meta information during processing.
 """
 
-from dglink.core.constants import map_biolink_category
+from dglink.core.constants import map_biolink_category, HEADER_STOP_CURIES
+from dglink.core.id_patterns import IdPatterns, detect_id_source, resolve_id
 from pathlib import Path
 import pandas
 from numpy.random import default_rng
@@ -36,7 +37,25 @@ _GENE_NAME_RE = re.compile(r"\bGN=(\S+)")
 # chemicals or cell lines, so such cells are not grounded wherever they appear.
 _MODIFICATION = r"(?:N-Term|C-Term|[A-Z]\d+)\([A-Za-z0-9 :+-]+\)"
 _MODIFICATIONS_RE = re.compile(rf"^\s*{_MODIFICATION}(?:\s*[,;]\s*{_MODIFICATION})*\s*$")
+# Column headers not grounded: no letters ("19", "95%"), or short IDs of one or two
+# letters and up to three digits ("F2", "M17", "C2", "WT1", "9M"), which name samples,
+# animals or conditions far more often than the gene or chemical they match
+_HEADER_SKIP_RE = re.compile(r"^\s*(?:[^A-Za-z]*|[A-Za-z]{1,2}\d{1,3}|\d{1,3}[A-Za-z]{1,2})\s*$")
 
+
+def get_dtype_counts(df: pandas.DataFrame) -> pandas.DataFrame:
+    """Return the count of each data type in each column of a data frame."""
+    records = {}
+    for col in df.columns:
+        # Counted in Python: under pandas 3 an empty str column's .apply(...).sum() is '', not 0
+        string_count = sum(isinstance(x, str) for x in df[col])
+        missing_count = int(df[col].isna().sum())
+        records[col] = {
+            "string": string_count,
+            "missing": missing_count,
+            "other": len(df) - string_count - missing_count,
+        }
+    return pandas.DataFrame(records).T
 
 def uniprot_gene_name(text: str) -> str | None:
     """Return the gene name a UniProt FASTA header or ID names, or None if it is not one.
@@ -94,8 +113,6 @@ def normalize_for_grounding(text: str) -> str:
 
 
 class TabularDataset:
-    entity_columns: list[str] = NotImplemented
-
     def __init__(
         self,
         dataset_path: Path,
@@ -103,15 +120,25 @@ class TabularDataset:
         table: pandas.DataFrame,
         terms_to_exclude: list[str] = TERM_EXCLUSION_LIST,
         columns_to_exclude: list[str] = COLUMN_EXCLUSION_LIST,
+        drop_numeric:bool = True,
         seed: int = 101,
+        max_unnamed:int = 2,
+        id_patterns: IdPatterns | None = None,
     ) -> None:
         self.dataset_path = dataset_path
         self.sheet_name = sheet_name
         self.table = table
+        self.max_unnamed = max_unnamed
+        # Column -> source (bioregistry prefix) of the columns of database ids, found
+        # before numeric columns are dropped, since some ids are numbers (ncbigene)
+        self.id_patterns = id_patterns
+        self.id_columns: dict = self._detect_id_columns()
         self.terms_to_exclude = terms_to_exclude
-        self.columns_to_exclude = [x.lower() for x in columns_to_exclude]
+        self.columns_to_exclude = set([x.lower() for x in columns_to_exclude])
+        self.reason = self._check_readable(drop_numeric)
         self.original_columns, self.dropped_columns = self._check_column_names()
         self.seed = seed
+        self.table_header_groundings:list[dict] = []
         self.biolink_entity_types = (
             False  # Initialized as false, but set as true if table grounded with this
         )
@@ -122,6 +149,56 @@ class TabularDataset:
         self._priority_weights: dict[Any, float] | None = None
         self._table_frequencies: dict[Any, float] | None = None
         self._precomputed_sample: list[tuple[Any, float]] | None = None
+        # Columns holding entities, set by a column selector (quality_check_groundings)
+        self.entity_columns: list[str] = []
+
+
+    def _detect_id_columns(self) -> dict:
+        """Column -> id source, for the columns whose values are ids (see id_patterns)."""
+        if self.id_patterns is None:
+            return {}
+        found = {}
+        for col in self.table.columns:
+            src = detect_id_source(self.table[col], col, self.id_patterns)
+            if src is not None:
+                found[col] = src
+        if found:
+            logger.info(f"id columns in {self.dataset_path}: {found}")
+        return found
+
+    def _check_readable(self, drop_numeric:bool):
+        """Decide whether the table can be grounded, and mark its numeric columns.
+
+        A column is numeric when it has no more string cells than other
+        (non-missing) cells. With `drop_numeric`, numeric columns are added to
+        `columns_to_exclude`, so `_check_column_names` drops them; id columns
+        (`id_columns`) are kept even when numeric.
+
+        Returns
+        -------
+        str
+            "good"; "no_columns_found"; "unnamed_columns" when more than
+            `max_unnamed` column names contain "Unnamed" (the header was not
+            parsed); or "no_string_columns" when every column is numeric.
+        """
+        if len(self.table.columns) < 1:
+            return "no_columns_found"
+        reason:str = 'good'
+        unnamed_count = sum(self.table.columns.astype(str).str.contains("Unnamed", case=False))
+        if unnamed_count > self.max_unnamed:
+            reason = 'unnamed_columns'
+        else:
+            type_counts = get_dtype_counts(self.table)
+            non_string_cols = [
+                c for c in type_counts[(type_counts["string"] <= type_counts["other"])].index
+                if c not in self.id_columns  # numeric ids (ncbigene, ...) are kept
+            ]
+            # Remove columns that have more columns that are neither string nor missing then columns that are string valued
+            if drop_numeric:
+                self.columns_to_exclude |= set([str(x).lower() for x in non_string_cols])
+            if len(self.table.columns) - len(non_string_cols) == 0:
+                reason = 'no_string_columns'
+        return reason
 
     def _check_column_names(self):
         """Drop the table's columns that are in `columns_to_exclude`.
@@ -130,7 +207,7 @@ class TabularDataset:
         """
         original_cols, dropped_columns = [], []
         for col in self.table.columns:
-            if col.lower() in self.columns_to_exclude:
+            if str(col).lower() in self.columns_to_exclude:
                 dropped_columns.append(col)
             else:
                 original_cols.append(col)
@@ -199,6 +276,45 @@ class TabularDataset:
                     break
         return col_sample
 
+    def ground_table_headers(self, biolink_entity_types: bool = False, grounder=None):
+        """Ground the table's column names, including the dropped (e.g. numeric) ones.
+
+        Sets `table_header_groundings` to one dict per grounded header (keys
+        curie, entity_type, name, iri, raw_text, column), which
+        `extract_df_graph` adds to the graph. A header is skipped when it has no
+        letters or is a short id such as "F2" or "WT1" (`_HEADER_SKIP_RE`), or
+        when its grounding is in `HEADER_STOP_CURIES` (generic terms such as Sex,
+        and words headers collide with, such as "TPM" -> topiramate).
+
+        Parameters
+        ----------
+        biolink_entity_types :
+            Map the entity types to Biolink categories.
+        grounder :
+            Gilda grounder to use instead of Gilda's default.
+        """
+        grounded = []
+        for col in set(self.dropped_columns + self.original_columns):
+            if _HEADER_SKIP_RE.match(str(col)):
+                continue
+            c,t,n,i = self._ground_value(str(col), grounder)
+            if pandas.isna(c) or c in HEADER_STOP_CURIES:
+                continue
+            if biolink_entity_types:
+                t = map_biolink_category(t,c)
+            grounded.append(
+                {
+                    'curie':c,
+                    'entity_type' : t,
+                    'name' : n, 
+                    'iri' : i,
+                    'raw_text' : col,
+                    'column' : col
+                }
+            )
+        self.table_header_groundings = grounded
+
+
     def ground_table(self, biolink_entity_types: bool = False, grounder=None):
         """Ground the table using gilda.
 
@@ -208,10 +324,15 @@ class TabularDataset:
         grounded once (`_ground_value`), and the gilda lookup itself is cached
         across columns and tables (`annotate_text`). `grounder` is a Gilda
         grounder to use instead of Gilda's default.
+
+        Columns of database ids (`id_columns`) are not text grounded: each value
+        that is an id of the column's source is grounded with `resolve_id`, and
+        the others are left ungrounded.
         """
         grounded = {}
         for col in self.table.columns:
             values = self.table[col]
+            id_source = self.id_columns.get(col)
             # Distinct text in this column -> its grounding. Keyed by the text, since
             # e.g. 1, 1.0 and True compare equal but are different text.
             column_groundings = {}
@@ -222,7 +343,10 @@ class TabularDataset:
                     continue
                 text = str(val)
                 if text not in column_groundings:
-                    column_groundings[text] = self._ground_value(text, grounder)
+                    column_groundings[text] = (
+                        self._ground_id(text, id_source) if id_source
+                        else self._ground_value(text, grounder)
+                    )
                 curie, entity_type, name, iri = column_groundings[text]
                 cells.append((curie, entity_type, name, val, col, iri))
             fields = list(zip(*cells)) if cells else [()] * len(GROUNDING_SUFFIXES)
@@ -238,6 +362,18 @@ class TabularDataset:
                     map_biolink_category(t, e)
                     for t, e in zip(self.table[type_col], self.table[entity_col])
                 ]
+
+    def _ground_id(self, text: str, source: str) -> tuple:
+        """Ground a cell of an id column: (curie, entity_type, name, iri), all NA if
+        the cell is not an id of `source`."""
+        identifier = self.id_patterns.identifier(text, source)
+        if identifier is None:
+            return pandas.NA, pandas.NA, pandas.NA, pandas.NA
+        grounding = resolve_id(source, identifier, self.id_patterns.labels.get(source),
+                               self.id_patterns.keep_unmapped_ensembl)
+        if grounding[0] is None:
+            return pandas.NA, pandas.NA, pandas.NA, pandas.NA
+        return grounding
 
     def _ground_value(self, text: str, grounder=None) -> tuple:
         """Ground a (non-missing) cell's text with Gilda (see `annotate_text`).
