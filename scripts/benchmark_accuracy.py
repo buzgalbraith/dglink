@@ -66,6 +66,7 @@ def main() -> None:
         runs_dir(args.benchmark) / "column_wise_summary.tsv",
         n_boot=args.n_boot,
         seed=args.seed,
+        resample=args.resample,
     )
     if summary.is_empty():
         print("No completed runs to summarize yet.")
