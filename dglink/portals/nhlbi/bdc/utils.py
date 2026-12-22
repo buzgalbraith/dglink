@@ -4,7 +4,7 @@ Build the BDC (NHLBI BioData Catalyst) portal's structural/metadata subgraph.
 
 
 from dglink import NodeSet, EdgeSet
-from .constants import BDC_LABEL_TO_BIOLINK, BDC_EDGE_TO_BIOLINK, BDC_CURIE_PREFIX, NHLBI_BDC_CACHE_DIR,  bdc_curie, BDC_TABULAR_FILE_TYPES
+from .constants import BDC_LABEL_TO_BIOLINK, BDC_EDGE_TO_BIOLINK, BDC_CURIE_PREFIX, BDC_MANIFEST_PATH,  bdc_curie, BDC_TABULAR_FILE_TYPES
 from .nhlbi_biodata_catalyst_client import NhlbiBioDataCatalystClient
 
 import polars as pl 
@@ -265,7 +265,7 @@ def download_tabular_files(client:NhlbiBioDataCatalystClient, project_list:list,
 
 
 def get_tabular_iterator(project_list: list[str] | None = None, file_list: list[str] | None = None ) -> tuple[list, Iterator]:
-    manifest = NHLBI_BDC_CACHE_DIR.joinpath("project_to_files.tsv")
+    manifest = BDC_MANIFEST_PATH
     files_df = pl.read_csv(manifest, separator="\t").cast({"project_id": pl.String})
     files_df = files_df.filter(
         pl.col("data_format").str.to_lowercase().is_in(BDC_TABULAR_FILE_TYPES)

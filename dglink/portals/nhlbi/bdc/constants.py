@@ -3,6 +3,8 @@ from dglink.core.constants import CORE_EDGE_ATTRIBUTES, CORE_NODE_ATTRIBUTES, TA
 
 # Module store info
 NHLBI_BDC_CACHE_DIR = module("nhlbi_bio_data_catalyst").base
+# Cached Gen3 file manifest (project_id, object_id, file_name, data_format, data_type, node_type, path)
+BDC_MANIFEST_PATH = NHLBI_BDC_CACHE_DIR.joinpath("project_to_files.tsv")
 
 # API END POINTS
 BDC_GEN3_ENDPOINT = "https://gen3.biodatacatalyst.nhlbi.nih.gov"
