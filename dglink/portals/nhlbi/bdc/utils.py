@@ -287,3 +287,27 @@ def get_tabular_iterator(project_list: list[str] | None = None, file_list: list[
     )
     group_ids = project_files["project_curie"].to_list()
     return group_ids, project_files.iter_rows()
+
+def get_dta_iterator(project_list: list[str] | None = None, file_list: list[str] | None = None ) -> tuple[list, Iterator]:
+    manifest = BDC_MANIFEST_PATH
+    files_df = pl.read_csv(manifest, separator="\t").cast({"project_id": pl.String})
+    files_df = files_df.filter(
+        pl.col("data_format").str.to_lowercase().eq("dta")
+        & pl.col("path").is_not_null()
+    )
+    if project_list is not None:
+        files_df = files_df.filter(pl.col("project_id").is_in(project_list))
+    if file_list is not None:
+        files_df = files_df.filter(pl.col("object_id").is_in(file_list))
+    project_files = (
+        files_df.select(["project_id", "path", "object_id"])
+        .rename({ "path": "file_paths", "object_id": "object_ids"})
+        .group_by("project_id", maintain_order=True)
+        .agg([ pl.col("file_paths"), pl.col("object_ids")])
+        .with_columns(
+            project_curie=pl.format("{}:{}", pl.lit(BDC_CURIE_PREFIX), pl.col("project_id"))
+        )
+        .select(["project_curie", "file_paths" , "object_ids"])
+    )
+    group_ids = project_files["project_curie"].to_list()
+    return group_ids, project_files.iter_rows()

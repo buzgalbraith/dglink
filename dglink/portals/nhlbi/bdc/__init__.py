@@ -7,6 +7,7 @@ from .utils import (
     get_core_metadata_hierarchy,
     get_metadata_graph,
     download_tabular_files,
-    get_tabular_iterator
+    get_tabular_iterator, 
+    get_dta_iterator
 )
 from .nhlbi_biodata_catalyst_omics_scope_classifier import NhlbiBioDataCatalystOmicsScopeClassifier
